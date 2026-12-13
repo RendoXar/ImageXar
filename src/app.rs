@@ -2,7 +2,7 @@ use crate::{chrome, theme};
 use imagexar::preferences::{self, Preferences, Preset};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle};
 use image::DynamicImage;
-use imagexar::processing::{self, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
+use imagexar::processing::{self, CropSelection, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
 use std::{
     collections::HashMap,
     fs,
@@ -28,16 +28,14 @@ impl Language {
 
 struct PreviewData {
     original: ColorImage,
-    output: ColorImage,
+    output: processing::Result<(ColorImage, (u32,u32), u64)>,
     original_size: (u32, u32),
-    output_size: (u32, u32),
     input_bytes: u64,
-    output_bytes: u64,
 }
 
 struct Preview {
     original: TextureHandle,
-    output: TextureHandle,
+    output: Option<TextureHandle>,
     original_size: (u32, u32),
     output_size: (u32, u32),
     input_bytes: u64,
@@ -88,6 +86,9 @@ pub struct ImageXar {
     edit_preset: Option<usize>,
     preset_dialog: bool,
     confirm_move: bool,
+    crops: HashMap<PathBuf,CropSelection>,
+    crop_dirty: bool,
+    confirm_reset: bool,
 }
 
 impl Default for ImageXar {
@@ -106,6 +107,7 @@ impl Default for ImageXar {
             preview_requested: false, zoom: None,
             prefs, move_original: false, preset_name: String::new(), edit_preset: None,
             preset_dialog: false, confirm_move: false,
+            crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
         }
     }
 }
@@ -125,17 +127,17 @@ fn preview_image(img: &DynamicImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([thumb.width() as usize, thumb.height() as usize], thumb.as_raw())
 }
 
-fn make_preview(path: &Path, settings: &Settings) -> processing::Result<PreviewData> {
+fn make_preview(path: &Path, settings: &Settings,crop:CropSelection) -> processing::Result<PreviewData> {
     let (source, input_bytes) = processing::load(path)?;
-    let transformed = processing::transform(&source, settings)?;
-    let encoded = processing::encode(&transformed, settings)?;
-    // Display the actual encoded result, including compression artifacts.
-    let output = image::load_from_memory(&encoded)?;
+    let output=(||->processing::Result<_>{
+        let transformed=processing::transform_with_crop(&source,settings,crop)?;
+        let encoded=processing::encode(&transformed,settings)?;
+        let output=image::load_from_memory(&encoded)?;
+        Ok((preview_image(&output),(output.width(),output.height()),encoded.len() as u64))
+    })();
     Ok(PreviewData {
-        original: preview_image(&source), output: preview_image(&output),
-        original_size: (source.width(), source.height()),
-        output_size: (output.width(), output.height()),
-        input_bytes, output_bytes: encoded.len() as u64,
+        original:preview_image(&source),output,
+        original_size:(source.width(),source.height()),input_bytes,
     })
 }
 
@@ -184,6 +186,7 @@ impl ImageXar {
         if let Some(i) = self.selected {
             let removed = self.files.remove(i);
             self.thumbs.remove(&removed);
+            self.crops.remove(&removed);self.crop_dirty=false;
             self.selected = if self.files.is_empty() { None } else { Some(i.min(self.files.len()-1)) };
             self.preview = None;
             self.preview_requested = self.selected.is_some();
@@ -219,16 +222,17 @@ impl ImageXar {
         if self.busy() { return; }
         let Some(path) = self.selected.and_then(|i| self.files.get(i)).cloned() else { return };
         let settings = self.settings.clone();
+        let crop=self.crops.get(&path).copied().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         self.receiver = Some(rx);
         self.preview_requested = false;
         self.zoom = None;
-        self.preview = None;
+        self.crop_dirty=true;
         self.progress = (0, 0);
         self.set_status(self.language.t("Vorschau wird erstellt …", "Generating preview …"), false);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let _ = tx.send(Event::Preview(make_preview(&path, &settings)));
+            let _ = tx.send(Event::Preview(make_preview(&path, &settings,crop)));
             ctx.request_repaint();
         });
     }
@@ -251,6 +255,7 @@ impl ImageXar {
             Some(archive)
         } else {None};
         let paths = self.files.clone();
+        let crops=self.crops.clone();
         let settings = self.settings.clone();
         let (tx, rx) = mpsc::channel();
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -265,7 +270,7 @@ impl ImageXar {
             let (mut successful, mut failed) = (0, 0);
             for (i, path) in paths.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) { break; }
-                let (name, error, moved) = match processing::export(path, &output, archive.as_deref(), &settings) {
+                let (name, error, moved) = match processing::export_with_crop(path, &output, archive.as_deref(), &settings,crops.get(path).copied().unwrap_or_default()) {
                     Ok(out) => {
                         if let Some(error) = out.move_error {
                             failed += 1;
@@ -299,13 +304,19 @@ impl ImageXar {
                     self.receiver = None;
                     match result {
                         Ok(p) => {
+                            let (output,output_size,output_bytes)=match p.output {
+                                Ok((image,dims,bytes))=>{
+                                    self.set_status(self.language.t("Vorschau bereit","Preview ready"),false);
+                                    (Some(ctx.load_texture("output",image,egui::TextureOptions::LINEAR)),dims,bytes)
+                                }
+                                Err(e)=>{self.set_status(e.to_string(),true);(None,(0,0),0)}
+                            };
                             self.preview = Some(Preview {
                                 original: ctx.load_texture("original", p.original, egui::TextureOptions::LINEAR),
-                                output: ctx.load_texture("output", p.output, egui::TextureOptions::LINEAR),
-                                original_size: p.original_size, output_size: p.output_size,
-                                input_bytes: p.input_bytes, output_bytes: p.output_bytes,
+                                output, original_size:p.original_size, output_size,
+                                input_bytes:p.input_bytes,output_bytes,
                             });
-                            self.set_status(self.language.t("Vorschau bereit", "Preview ready"), false);
+                            self.crop_dirty=false;
                         }
                         Err(e) => self.set_status(e.to_string(), true),
                     }
@@ -315,9 +326,9 @@ impl ImageXar {
                     self.results.push((name, error));
                     if let Some(path)=moved {
                         self.files.retain(|p|p!=&path);
-                        self.thumbs.remove(&path);
+                        self.thumbs.remove(&path);self.crops.remove(&path);self.crop_dirty=false;
                         self.selected=if self.files.is_empty(){None}else{Some(0)};
-                        self.preview=None;self.zoom=None;self.preview_requested=false;
+                        self.preview=None;self.zoom=None;self.crop_dirty=true;self.preview_requested=false;
                     }
                 }
                 Ok(Event::Finished { successful, failed, cancelled }) => {
@@ -379,7 +390,7 @@ impl ImageXar {
         ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.separator();
-        ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog, |ui| {
+        ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset, |ui| {
             let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 106.0), egui::Sense::click());
             let hovered = hit.hovered() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
             let p = ui.painter();
@@ -407,7 +418,7 @@ impl ImageXar {
                     self.remove_selected();
                 }
                 if ui.add_enabled(!self.files.is_empty(), egui::Button::new(l.t("Leeren", "Clear"))).clicked() {
-                    self.files.clear(); self.thumbs.clear(); self.selected = None; self.preview = None;
+                    self.files.clear(); self.thumbs.clear(); self.crops.clear(); self.crop_dirty=false; self.selected = None; self.preview = None;
                     self.preview_requested = false; self.zoom = None;
                 }
             });
@@ -457,7 +468,7 @@ impl ImageXar {
         theme::section(ui, "sliders", l.t("Ausgabe", "Output"));
         ui.separator();
         egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog, |ui| {
+            ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset, |ui| {
                 ui.label(RichText::new(l.t("Abmessungen", "Dimensions")).font(theme::bold(14.0)));
                 egui::ComboBox::from_id_salt("preset").width(ui.available_width())
                     .selected_text(self.prefs.presets.iter().find(|p|p.width==self.settings.width&&p.height==self.settings.height)
@@ -481,7 +492,7 @@ impl ImageXar {
                 ui.label(RichText::new(l.t("Größenanpassung", "Resize mode")).font(theme::bold(14.0)));
                 egui::ComboBox::from_id_salt("resize").width(ui.available_width())
                     .selected_text(resize_label(l, self.settings.resize)).show_ui(ui, |ui| {
-                        for mode in [Resize::Original, Resize::Fit, Resize::Crop, Resize::Pad] {
+                        for mode in [Resize::Original, Resize::Fit, Resize::Crop, Resize::Manual, Resize::Pad] {
                             ui.selectable_value(&mut self.settings.resize, mode, resize_label(l, mode));
                         }
                     });
@@ -538,11 +549,15 @@ impl ImageXar {
                 ui.separator();
                 ui.collapsing(l.t("Weitere Informationen", "More information"), |ui| {
                     ui.label(l.t("Originale bleiben unverändert, sofern Verschieben deaktiviert ist. Namenskonflikte werden nummeriert. Metadaten werden nicht übernommen.", "Originals remain unchanged unless moving is enabled. Conflicting names are numbered. Source metadata is not copied."));
-                    ui.label(l.t("Animationen: nur erstes Bild. Zuschnitt: zentriert. Ausgabe: 8 Bit pro Kanal.", "Animations: first frame only. Crop: centered. Output: 8 bits per channel."));
+                    ui.label(l.t("Animationen: nur erstes Bild. Ausgabe: 8 Bit pro Kanal.", "Animations: first frame only. Output: 8 bits per channel."));
+                    if ui.button(l.t("Lokale Einstellungen entfernen","Remove local settings")).clicked(){self.confirm_reset=true;}
                 });
             });
         });
-        if old != self.settings { self.preview = None; self.zoom = None; }
+        if old != self.settings {
+            self.zoom=None;self.crop_dirty=true;
+            if self.settings.resize==Resize::Manual && self.selected.is_some() && self.preview.is_none(){self.preview_requested=true;}
+        }
     }
 
     fn preset_window(&mut self, ctx:&egui::Context) {
@@ -604,7 +619,7 @@ impl ImageXar {
         ui.horizontal(|ui| {
             theme::section(ui, "image", l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(self.selected.is_some() && !self.busy() && !self.confirm_move && !self.preset_dialog,
+                if ui.add_enabled(self.selected.is_some() && !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset,
                     egui::Button::new(if self.preview.is_some() {
                         l.t("Vorschau aktualisieren", "Refresh preview")
                     } else { l.t("Vorschau erstellen", "Generate preview") })).clicked() {
@@ -618,25 +633,45 @@ impl ImageXar {
             self.settings.format.label().to_owned()
         } else { format!("{}, {} %",self.settings.format.label(),self.settings.quality) };
         let mut zoom = None;
+        let manual=self.settings.resize==Resize::Manual;
+        let selected=self.selected.and_then(|i|self.files.get(i)).cloned();
+        let mut crop=selected.as_ref().and_then(|p|self.crops.get(p)).copied().unwrap_or_default();
+        let previous=crop;
+        let can_edit=!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset;
         ui.columns(2, |cols| {
             let p = self.preview.as_ref();
-            if image_panel(&mut cols[0], l.t("Original", "Original"),
+            if manual {
+                if let Some(p)=p {
+                    crop_editor(&mut cols[0],&p.original,p.original_size,&self.settings,&mut crop,height,l,can_edit);
+                } else {
+                    image_panel(&mut cols[0],l.t("Original","Original"),None,height,l.t("Bild auswählen","Select an image"));
+                }
+            } else if image_panel(&mut cols[0], l.t("Original", "Original"),
                 p.map(|p| (&p.original, p.original_size)), height,
                 if self.selected.is_some() { l.t("Vorschau erstellen", "Generate preview") } else { l.t("Bild auswählen", "Select an image") }) { zoom=Some(false); }
+            let output=p.filter(|_|!self.crop_dirty).and_then(|p|p.output.as_ref().map(|t|(t,p.output_size)));
             if image_panel(&mut cols[1], &format!("{} ({format})",l.t("Ausgabe","Output")),
-                p.map(|p| (&p.output, p.output_size)), height, l.t("Vorschau erstellen", "Generate preview")) { zoom=Some(true); }
+                output, height, l.t("Vorschau aktualisieren", "Refresh preview")) { zoom=Some(true); }
         });
+        if manual && crop!=previous {
+            if let Some(path)=selected{self.crops.insert(path,crop);}
+            self.crop_dirty=true;self.zoom=None;
+        }
+        // Re-encode after the pointer is released, not on every drag frame.
+        if manual && self.crop_dirty && can_edit && self.preview.is_some()
+            && ctx.input(|i|i.pointer.any_released()) {self.preview_requested=true;}
         if zoom.is_some() { self.zoom=zoom; }
         ui.add_space(6.0);
         ui.columns(3, |cols| {
             let p = self.preview.as_ref();
+            let out=p.filter(|p|!self.crop_dirty && p.output.is_some());
             metric(&mut cols[0], l.t("Originaldatei", "Original size"), p.map(|p| size(p.input_bytes)),
                 p.map(|p|format!("{} × {} px",p.original_size.0,p.original_size.1)), theme::TEXT,"file");
-            metric(&mut cols[1], l.t("Ausgabedatei", "Output size"), p.map(|p| size(p.output_bytes)),
-                p.map(|p|format!("{} × {} px",p.output_size.0,p.output_size.1)), theme::TEXT,"file");
-            let saving = p.filter(|p| p.input_bytes > 0).map(|p| 100.0 - p.output_bytes as f64 / p.input_bytes as f64 * 100.0);
+            metric(&mut cols[1], l.t("Ausgabedatei", "Output size"), out.map(|p| size(p.output_bytes)),
+                out.map(|p|format!("{} × {} px",p.output_size.0,p.output_size.1)), theme::TEXT,"file");
+            let saving = out.filter(|p| p.input_bytes > 0).map(|p| 100.0 - p.output_bytes as f64 / p.input_bytes as f64 * 100.0);
             metric(&mut cols[2], l.t("Ersparnis", "Savings"), saving.map(|x| format!("{x:.1} %")),
-                p.map(|p|if p.input_bytes>=p.output_bytes {size(p.input_bytes-p.output_bytes)} else {format!("+{}",size(p.output_bytes-p.input_bytes))}),
+                out.map(|p|if p.input_bytes>=p.output_bytes {size(p.input_bytes-p.output_bytes)} else {format!("+{}",size(p.output_bytes-p.input_bytes))}),
                 match saving { Some(x) if x < 0.0 => theme::WARNING, Some(_) => theme::SUCCESS, None => theme::MUTED },"chart");
         });
         ui.separator();
@@ -669,7 +704,7 @@ impl ImageXar {
             ui.add_sized([width,32.0],egui::Label::new(RichText::new(&status)
                 .color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if ui.add_enabled(!busy && !self.files.is_empty() && !self.confirm_move && !self.preset_dialog,theme::primary(l.t("Konvertieren","Convert"))).clicked(){
+                if ui.add_enabled(!busy && !self.files.is_empty() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset,theme::primary(l.t("Konvertieren","Convert"))).clicked(){
                     if self.move_original {self.confirm_move=true;}else{self.start_batch(ctx);}
                 }
                 if ui.add_enabled(busy && self.progress.1>0,egui::Button::new(l.t("Abbrechen","Cancel")).min_size(egui::vec2(108.0,36.0))).clicked(){
@@ -688,7 +723,8 @@ fn resize_label(l: Language, mode: Resize) -> &'static str {
     match mode {
         Resize::Original => l.t("Originalgröße", "Original size"),
         Resize::Fit => l.t("Proportional einpassen", "Fit proportionally"),
-        Resize::Crop => l.t("Exakt zuschneiden", "Crop to size"),
+        Resize::Crop => l.t("Zentriert zuschneiden", "Centered crop"),
+        Resize::Manual => l.t("Manuell zuschneiden", "Manual crop"),
         Resize::Pad => l.t("Mit Hintergrund auffüllen", "Pad with background"),
     }
 }
@@ -729,6 +765,76 @@ fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u3
     zoom
 }
 
+/// The overlay uses the exact same integer crop bounds as the encoder.
+fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings:&Settings,
+    crop:&mut CropSelection,height:f32,l:Language,enabled:bool){
+    use egui::{pos2,vec2,Rect,Color32,Sense,Stroke,StrokeKind};
+    ui.label(RichText::new(l.t("Original · Bildausschnitt","Original · Crop")).strong());
+    let width=ui.available_width();
+    let (r,_)=ui.allocate_exact_size(vec2(width,height),Sense::hover());
+    let p=ui.painter();
+    p.rect(r,8,theme::FIELD,Stroke::new(1.0_f32,theme::BORDER),StrokeKind::Inside);
+    let s=texture.size_vec2();
+    let scale=((r.width()-12.0)/s.x).min((r.height()-12.0)/s.y).max(0.01);
+    let image=Rect::from_center_size(r.center(),s*scale);
+    p.image(texture.id(),image,Rect::from_min_max(egui::Pos2::ZERO,pos2(1.0,1.0)),Color32::WHITE);
+    let bounds=|crop:CropSelection| processing::crop_bounds(source.0,source.1,settings,crop).ok().map(|(x,y,w,h)|{
+        let at=|x:u32,y:u32|pos2(image.left()+image.width()*x as f32/source.0 as f32,
+            image.top()+image.height()*y as f32/source.1 as f32);
+        Rect::from_min_max(at(x,y),at(x+w,y+h))
+    });
+    if let Some(selection)=bounds(*crop) {
+        let move_hit=ui.interact(selection,ui.id().with("crop-move"),Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+        let delta=ui.input(|i|i.pointer.delta());
+        let mut resizing=false;
+        for (index,corner,sign) in [(0,selection.left_top(),-1.0_f32),(1,selection.right_bottom(),1.0_f32)] {
+            let handle=Rect::from_center_size(corner,vec2(16.0,16.0));
+            let hit=ui.interact(handle,ui.id().with(("crop-corner",index)),Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+            if enabled && hit.dragged() {
+                resizing=true;
+                let normalized=(delta.x/selection.width().max(1.0)+delta.y/selection.height().max(1.0))*sign;
+                crop.scale=(crop.scale*(1.0+normalized)).clamp(0.01,1.0);
+            }
+        }
+        if enabled && !resizing && move_hit.dragged(){
+            crop.x=((selection.center().x-image.left()+delta.x)/image.width()).clamp(0.0,1.0);
+            crop.y=((selection.center().y-image.top()+delta.y)/image.height()).clamp(0.0,1.0);
+        }
+        let selection=bounds(*crop).unwrap_or(selection);
+        let p=ui.painter().with_clip_rect(image.intersect(ui.clip_rect()));
+        for shade in [
+            Rect::from_min_max(image.min,pos2(image.right(),selection.top())),
+            Rect::from_min_max(pos2(image.left(),selection.bottom()),image.max),
+            Rect::from_min_max(pos2(image.left(),selection.top()),selection.left_bottom()),
+            Rect::from_min_max(selection.right_top(),pos2(image.right(),selection.bottom())),
+        ] {p.rect_filled(shade,0,Color32::from_black_alpha(155));}
+        p.rect_stroke(selection,0,Stroke::new(2.0_f32,theme::CYAN),StrokeKind::Inside);
+        for f in [1.0_f32/3.0,2.0/3.0] {
+            let x=selection.left()+selection.width()*f;
+            let y=selection.top()+selection.height()*f;
+            let stroke=Stroke::new(1.0_f32,Color32::from_white_alpha(85));
+            p.line_segment([pos2(x,selection.top()),pos2(x,selection.bottom())],stroke);
+            p.line_segment([pos2(selection.left(),y),pos2(selection.right(),y)],stroke);
+        }
+        for corner in [selection.left_top(),selection.right_bottom()] {
+            p.rect_filled(Rect::from_center_size(corner,vec2(9.0,9.0)),1,theme::CYAN);
+        }
+    }
+    ui.add_enabled_ui(enabled,|ui|{
+        ui.horizontal(|ui|{
+            ui.spacing_mut().slider_width=(ui.available_width()-100.0).max(40.0);
+            ui.spacing_mut().interact_size.y=18.0;
+            ui.add(egui::Slider::new(&mut crop.scale,0.01..=1.0).show_value(false).trailing_fill(true))
+                .on_hover_text(l.t("Ausschnitt vergrößern oder verkleinern","Resize crop area"));
+            if ui.button(l.t("Reset","Reset")).clicked(){*crop=CropSelection::default();}
+        });
+    });
+    if let Ok((_,_,w,h))=processing::crop_bounds(source.0,source.1,settings,*crop){
+        ui.label(RichText::new(format!("{w} × {h} px · {}",l.t("Auswahl","Selection"))).small().color(theme::MUTED));
+    }
+}
+
 fn metric(ui: &mut egui::Ui,label:&str,value:Option<String>,detail:Option<String>,color:egui::Color32,icon:&str){
     let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),84.0),egui::Sense::hover());
     let p=ui.painter();
@@ -747,7 +853,7 @@ impl eframe::App for ImageXar {
         self.poll(ctx);
         self.poll_thumbnail(ctx);
         if self.banner.is_none() { self.banner=Some(chrome::banner(ctx)); }
-        if !self.busy() && !self.confirm_move && !self.preset_dialog {
+        if !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 let mut paths = Vec::new();
@@ -789,17 +895,42 @@ impl eframe::App for ImageXar {
             if !open || confirm {self.confirm_move=false;}
             if confirm {self.start_batch(ctx);}
         }
-        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move { self.start_preview(ctx); }
+        if self.confirm_reset && !self.busy(){
+            let l=self.language;let mut open=true;let mut reset=false;
+            egui::Window::new(l.t("Lokale Einstellungen entfernen?","Remove local settings?")).open(&mut open)
+                .collapsible(false).resizable(false).show(ctx,|ui|{
+                    ui.label(l.t("Löscht nur ImageXar-Vorlagen, Ordnerwahl und Sprache. Bilder bleiben erhalten.","Deletes only ImageXar presets, folder choices and language. Images are not touched."));
+                    ui.horizontal(|ui|{
+                        if ui.button(l.t("Einstellungen entfernen","Remove settings")).clicked(){reset=true;}
+                        if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_reset=false;}
+                    });
+                });
+            if reset {
+                match Preferences::remove_local(){
+                    Ok(())=>{
+                        self.prefs=Preferences::default();self.output=None;self.move_original=false;
+                        self.language=Language::German;
+                        self.set_status("Lokale Einstellungen entfernt.",false);
+                    }
+                    Err(e)=>self.set_status(e.to_string(),true),
+                }
+                self.confirm_reset=false;
+            }
+            if !open{self.confirm_reset=false;}
+        }
+        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move && !self.confirm_reset { self.start_preview(ctx); }
         self.start_thumbnail(ctx);
         if let (Some(output),Some(preview))=(self.zoom,self.preview.as_ref()) {
             let mut open=true;
-            let texture=if output {&preview.output}else{&preview.original};
+            let texture=if output {preview.output.as_ref()}else{Some(&preview.original)};
             let title=if output {self.language.t("Ausgabevorschau","Output preview")}else{self.language.t("Originalvorschau","Original preview")};
             egui::Window::new(title).open(&mut open).collapsible(false).resizable(true)
                 .default_width((ctx.screen_rect().width()*0.7).min(1000.0)).show(ctx,|ui|{
-                    let s=texture.size_vec2();
-                    let scale=(ui.available_width()/s.x).min((ctx.screen_rect().height()*0.72)/s.y).min(1.0);
-                    ui.image((texture.id(),s*scale.max(0.01)));
+                    if let Some(texture)=texture {
+                        let s=texture.size_vec2();
+                        let scale=(ui.available_width()/s.x).min((ctx.screen_rect().height()*0.72)/s.y).min(1.0);
+                        ui.image((texture.id(),s*scale.max(0.01)));
+                    }
                 });
             if !open {self.zoom=None;}
         }
