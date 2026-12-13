@@ -1,0 +1,41 @@
+name: Build ImageXar for Windows
+
+# Manual only. No scheduled builds or automatic runs on pushes.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Resolve dependencies
+        run: cargo generate-lockfile
+      - name: Test core functions
+        run: cargo test --locked
+      - name: Build Windows executable
+        run: cargo build --locked --release
+      - name: Prepare portable package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/imagexar.exe dist/ImageXar.exe
+          Copy-Item LICENSE,README.md,README.de.md,Cargo.lock dist/
+      - name: Upload portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImageXar-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
