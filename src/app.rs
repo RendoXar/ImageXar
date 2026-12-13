@@ -1045,7 +1045,7 @@ impl eframe::App for ImageXar {
             if install && !self.busy(){
                 self.save_preferences();
                 if self.preferences_unsaved{self.updater.error("Settings could not be saved");}
-                else{match self.updater.install(){
+                else{match self.updater.install(self.language==Language::English){
                     Ok(())=>{self.updating=true;self.system_settings=false;ctx.send_viewport_cmd(egui::ViewportCommand::Close);return;}
                     Err(e)=>self.updater.error(e),
                 }}
