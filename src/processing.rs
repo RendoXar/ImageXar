@@ -31,7 +31,7 @@ impl Format {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resize { Original, Fit, Crop, Pad }
+pub enum Resize { Original, Fit, Crop, Manual, Pad }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -87,7 +87,41 @@ pub fn load(path: &Path) -> Result<(DynamicImage, u64)> {
     Ok((image, meta.len()))
 }
 
+/// Normalized center and fraction of the largest crop with the target ratio.
+/// Session-only; each source image has its own selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CropSelection {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+impl Default for CropSelection {
+    fn default() -> Self { Self { x: 0.5, y: 0.5, scale: 1.0 } }
+}
+
+pub fn crop_bounds(w:u32,h:u32,s:&Settings,crop:CropSelection)->Result<(u32,u32,u32,u32)> {
+    dimensions_ok(w,h)?;
+    dimensions_ok(s.width,s.height)?;
+    let ratio=f64::from(s.width)/f64::from(s.height);
+    let max_w=f64::from(w).min(f64::from(h)*ratio);
+    let max_h=max_w/ratio;
+    let min_scale=if s.upscale {0.01} else {
+        (f64::from(s.width)/max_w).max(f64::from(s.height)/max_h).clamp(0.01,1.0)
+    };
+    let fraction=if crop.scale.is_finite(){f64::from(crop.scale).clamp(min_scale,1.0)}else{1.0};
+    let cw=(max_w*fraction).round().clamp(1.0,f64::from(w)) as u32;
+    let ch=(max_h*fraction).round().clamp(1.0,f64::from(h)) as u32;
+    let center=|v:f32| if v.is_finite(){f64::from(v).clamp(0.0,1.0)}else{0.5};
+    let x=(center(crop.x)*f64::from(w)-f64::from(cw)*0.5).round().clamp(0.0,f64::from(w-cw)) as u32;
+    let y=(center(crop.y)*f64::from(h)-f64::from(ch)*0.5).round().clamp(0.0,f64::from(h-ch)) as u32;
+    Ok((x,y,cw,ch))
+}
+
 pub fn transform(source: &DynamicImage, s: &Settings) -> Result<DynamicImage> {
+    transform_with_crop(source,s,CropSelection::default())
+}
+
+pub fn transform_with_crop(source: &DynamicImage, s: &Settings, crop:CropSelection) -> Result<DynamicImage> {
     dimensions_ok(source.width(), source.height())?;
     if !(1..=100).contains(&s.quality) { return Err("Quality must be 1–100.".into()); }
     if s.resize == Resize::Original { return Ok(source.clone()); }
@@ -105,6 +139,13 @@ pub fn transform(source: &DynamicImage, s: &Settings) -> Result<DynamicImage> {
                 return Err("Exact crop would require upscaling. Choose Fit, Pad or allow upscaling.".into());
             }
             Ok(source.resize_to_fill(s.width, s.height, filter))
+        }
+        Resize::Manual => {
+            let (x,y,cw,ch)=crop_bounds(w,h,s,crop)?;
+            if !s.upscale && (cw<s.width || ch<s.height) {
+                return Err("Manual crop would require upscaling. Reduce target dimensions or allow upscaling.".into());
+            }
+            Ok(source.crop_imm(x,y,cw,ch).resize_exact(s.width,s.height,filter))
         }
         Resize::Pad => {
             let fitted = if !s.upscale && w <= s.width && h <= s.height {
@@ -184,8 +225,11 @@ pub fn write_new(source: &Path, directory: &Path, extension: &str, bytes: &[u8])
 }
 
 pub fn convert(path: &Path, output: &Path, s: &Settings) -> Result<PathBuf> {
+    convert_with_crop(path,output,s,CropSelection::default())
+}
+fn convert_with_crop(path:&Path,output:&Path,s:&Settings,crop:CropSelection)->Result<PathBuf>{
     let (source, _) = load(path)?;
-    let image = transform(&source, s)?;
+    let image = transform_with_crop(&source, s,crop)?;
     let bytes = encode(&image, s)?;
     write_new(path, output, s.format.extension(), &bytes)
 }
@@ -200,8 +244,12 @@ pub struct Export {
 /// When relocation is enabled, verify both files byte-for-byte before removing
 /// the source. Never overwrite another original, including across drives.
 pub fn export(path: &Path, output: &Path, archive: Option<&Path>, s: &Settings) -> Result<Export> {
+    export_with_crop(path,output,archive,s,CropSelection::default())
+}
+
+pub fn export_with_crop(path: &Path, output: &Path, archive: Option<&Path>, s: &Settings,crop:CropSelection) -> Result<Export> {
     let Some(archive) = archive else {
-        return Ok(Export { output: convert(path, output, s)?, original: None, move_error: None });
+        return Ok(Export { output: convert_with_crop(path, output, s,crop)?, original: None, move_error: None });
     };
     let output = output.canonicalize()?;
     let archive = archive.canonicalize()?;
@@ -229,7 +277,7 @@ pub fn export(path: &Path, output: &Path, archive: Option<&Path>, s: &Settings) 
     (&mut source_file).take(MAX_BYTES + 1).read_to_end(&mut original)?;
     if original.len() as u64 > MAX_BYTES { return Err("Source exceeds the 64 MiB limit.".into()); }
     let (source, _) = load(path)?;
-    let transformed = transform(&source, s)?;
+    let transformed = transform_with_crop(&source, s,crop)?;
     let bytes = encode(&transformed, s)?;
     let dest = write_new(path, &output, s.format.extension(), &bytes)?;
     let mut result = Export { output: dest, original: None, move_error: None };
@@ -266,6 +314,24 @@ pub fn export(path: &Path, output: &Path, archive: Option<&Path>, s: &Settings) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_crop_uses_selected_pixels_and_exact_dimensions() {
+        let source=DynamicImage::ImageRgba8(RgbaImage::from_fn(400,200,|x,_|
+            if x<200 {Rgba([255,0,0,255])}else{Rgba([0,0,255,255])}));
+        let s=Settings{width:100,height:100,resize:Resize::Manual,..Default::default()};
+        let left=CropSelection{x:0.0,y:0.5,scale:0.5};
+        let right=CropSelection{x:1.0,..left};
+        assert_eq!(crop_bounds(400,200,&s,left).unwrap(),(0,50,100,100));
+        assert_eq!(crop_bounds(400,200,&s,right).unwrap(),(300,50,100,100));
+        let a=transform_with_crop(&source,&s,left).unwrap().to_rgba8();
+        let b=transform_with_crop(&source,&s,right).unwrap().to_rgba8();
+        assert_eq!(a.dimensions(),(100,100));
+        assert_eq!(a.get_pixel(50,50).0,[255,0,0,255]);
+        assert_eq!(b.get_pixel(50,50).0,[0,0,255,255]);
+        let larger=Settings{width:300,height:300,..s};
+        assert!(transform_with_crop(&source,&larger,left).is_err());
+    }
+
     #[test]
     fn fit_preserves_ratio_without_upscaling() {
         let src = DynamicImage::new_rgba8(400, 200);
