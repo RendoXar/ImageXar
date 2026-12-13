@@ -10,7 +10,7 @@ Eingabe: PNG, JPEG, WebP, TIFF, GIF und BMP, jeweils erstes Bild. Ausgabe: 8 Bit
 
 ## Xar Design Master
 
-Kompakte integrierte Titelleiste, native Fensteraktionen, prozeduraler Schieferbanner, Cyan-Akzente und Vektoricons. Miniaturbilder werden bei Bedarf erzeugt. Die Dateiauswahl startet die echte Ausgabevorschau; Zoom zeigt die begrenzte Vorschauauflösung.
+Kompakte integrierte Titelleiste, native Fensteraktionen, eingebetteter Schieferbanner (eigenständige Grafik, 960 × 76 Pixel), Cyan-Akzente und Vektoricons. Miniaturbilder werden bei Bedarf erzeugt. Die Dateiauswahl startet die echte Ausgabevorschau; Zoom zeigt die begrenzte Vorschauauflösung.
 
 ## Start
 

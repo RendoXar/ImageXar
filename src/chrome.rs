@@ -4,58 +4,21 @@ use eframe::egui::{self, Color32, FontId, Stroke, Vec2, Pos2, Rect, Sense, Align
 
 pub const HEIGHT: f32 = 64.0;
 
-fn hash(x: i32, y: i32) -> f32 {
-    let mut n = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263);
-    n = (n ^ (n >> 13)).wrapping_mul(1274126177);
-    (n ^ (n >> 16)) as f32 / u32::MAX as f32
-}
-
-fn noise(x: f32, y: f32) -> f32 {
-    let ix = x.floor() as i32;
-    let iy = y.floor() as i32;
-    let smooth = |t:f32| t*t*(3.0-2.0*t);
-    let fx = smooth(x-x.floor()); let fy = smooth(y-y.floor());
-    let mix = |a:f32,b:f32,t:f32| a+(b-a)*t;
-    mix(mix(hash(ix,iy),hash(ix+1,iy),fx),
-        mix(hash(ix,iy+1),hash(ix+1,iy+1),fx),fy)
-}
-
-fn rock(x:f32,y:f32) -> f32 {
-    let u=x*0.033+y*0.11;
-    let v=y*0.044;
-    noise(u,v)*0.54 + noise(u*2.7,v*3.1)*0.25
-        + noise(u*8.0,v*9.0)*0.13 + noise(u*24.0,v*22.0)*0.08
-}
-
-/// Original procedural slate artwork, generated once, not cut from the mockup.
+/// Independent, original banner artwork embedded in the executable.
+/// The image is decoded once; no files or network requests at runtime.
 pub fn banner(ctx: &egui::Context) -> TextureHandle {
-    const W: usize=1024;
-    const H: usize=112;
-    let mut pixels=Vec::with_capacity(W*H*4);
-    for iy in 0..H {
-        for ix in 0..W {
-            let x=ix as f32; let y=iy as f32;
-            let h=rock(x,y);
-            let slope=(rock(x-1.6,y-1.0)-h)*135.0;
-            let fracture = y - (H as f32*0.97 - (x-500.0)*0.17
-                + (noise(x*0.018,3.0)-0.5)*22.0);
-            let glow=(-fracture.abs()/9.0).exp();
-            let core=(-fracture.abs()/1.6).exp();
-            let active=((x-360.0)/130.0).clamp(0.0,1.0)*((1000.0-x)/100.0).clamp(0.0,1.0);
-            let fade=((x-45.0)/430.0).clamp(0.0,1.0);
-            let mineral= (h*31.0+slope+hash(ix as i32,iy as i32)*7.0).clamp(0.0,55.0);
-            let ridge=(1.0-((h*12.0).fract()-0.5).abs()*2.0).powi(5)*9.0;
-            let shade=(mineral+ridge)*fade;
-            let to_byte=|n:f32| n.clamp(0.0,255.0) as u8;
-            pixels.extend_from_slice(&[
-                to_byte(13.0+shade*0.72+core*36.0*active),
-                to_byte(18.0+shade+glow*54.0*active+core*125.0*active),
-                to_byte(23.0+shade*1.14+glow*80.0*active+core*150.0*active),255
-            ]);
+    let image = match image::load_from_memory_with_format(
+        include_bytes!("../assets/xar-banner.webp"), image::ImageFormat::WebP
+    ) {
+        Ok(image) => {
+            let rgba = image.to_rgba8();
+            egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width() as usize, rgba.height() as usize], rgba.as_raw()
+            )
         }
-    }
-    ctx.load_texture("xar-slate-banner",egui::ColorImage::from_rgba_unmultiplied([W,H],&pixels),
-        egui::TextureOptions::LINEAR)
+        Err(_) => egui::ColorImage::from_rgba_unmultiplied([1,1], &[12,16,20,255]),
+    };
+    ctx.load_texture("xar-slate-banner", image, egui::TextureOptions::LINEAR)
 }
 
 fn button(ui:&mut egui::Ui,rect:Rect,id:&str,label:&str,kind:&str,maximized:bool)->bool {
@@ -99,8 +62,8 @@ pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,
         theme::logo(p,Rect::from_min_size(r.left_top()+egui::vec2(18.0,12.0),egui::vec2(40.0,40.0)));
         let name=product.strip_suffix("Xar").unwrap_or(product);
         let name_pos=r.left_top()+egui::vec2(68.0,32.0);
-        let base=p.text(name_pos,Align2::LEFT_CENTER,name,FontId::proportional(27.0),theme::TITLE);
-        let mark=p.text(egui::pos2(base.right(),name_pos.y),Align2::LEFT_CENTER,"Xar",FontId::proportional(27.0),theme::CYAN);
+        let base=p.text(name_pos,Align2::LEFT_CENTER,name,theme::bold(27.0),theme::TITLE);
+        let mark=p.text(egui::pos2(base.right(),name_pos.y),Align2::LEFT_CENTER,"Xar",theme::bold(27.0),theme::CYAN);
         let version_rect=p.text(egui::pos2(mark.right()+12.0,name_pos.y+2.0),Align2::LEFT_CENTER,version,FontId::proportional(11.0),theme::MUTED);
         let right=r.right()-6.0;
         let controls_y=r.top()+4.0;
@@ -110,7 +73,7 @@ pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,
         let drag=Rect::from_min_max(r.min,egui::pos2(right-115.0,r.bottom()));
         let response=ui.interact(drag,ui.id().with("drag"),Sense::click_and_drag());
         if response.double_clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));}
-        else if response.drag_started(){ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);}
+        else if response.drag_started_by(egui::PointerButton::Primary){ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);}
         if right-version_rect.right()>510.0{
             ui.painter().text(egui::pos2(version_rect.right()+20.0,name_pos.y+1.0),Align2::LEFT_CENTER,subtitle,FontId::proportional(12.0),theme::MUTED);
         }
@@ -150,7 +113,9 @@ pub fn resize_edges(ctx:&egui::Context){
             .fixed_pos(rect.min).movable(false).constrain(false).show(ctx,|ui|{
             let (_,hit)=ui.allocate_exact_size(rect.size(),Sense::click_and_drag());
             let hit=hit.on_hover_cursor(cursor);
-            if hit.drag_started(){ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));}
+            if hit.is_pointer_button_down_on() && ctx.input(|i|i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+            }
         });
     }
 }

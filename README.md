@@ -8,7 +8,7 @@ ImageXar is independent of RendoXar HQ and the older GFX Studio. It uses a neutr
 
 ## Xar Design Master
 
-Compact custom title bar with native minimize, maximize, drag and resize commands, a procedural slate banner, cyan accents and shared vector icons. Real file thumbnails are loaded on demand, and selecting a file automatically generates its encoded preview. Preview zoom displays the bounded preview image rather than the full-resolution original.
+Compact custom title bar with native minimize, maximize, drag and resize commands, an embedded original slate banner, cyan accents and shared vector icons. Real file thumbnails are loaded on demand, and selecting a file automatically generates its encoded preview. Preview zoom displays the bounded preview image rather than the full-resolution original.
 
 ## Features
 
@@ -47,9 +47,11 @@ The application is written in Rust, using egui/eframe, image and native file dia
 
 - `src/main.rs` — desktop entry point
 - `src/theme.rs` — reusable Xar color, vector icons and spacing standard
-- `src/chrome.rs` — custom title bar, window commands and procedural banner
+- `src/chrome.rs` — custom title bar, window commands and embedded banner
 - `src/app.rs` — interface and batch workflow
 - `src/processing.rs` — conversion and original protection, with four focused unit tests
+
+- `assets/xar-banner.webp` — independent generated artwork, 960 × 76 pixels; embedded in the executable.
 
 ## Development status
 

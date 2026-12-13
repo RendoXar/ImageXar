@@ -13,7 +13,33 @@ pub const SUCCESS: Color32 = Color32::from_rgb(107, 221, 130);
 pub const WARNING: Color32 = Color32::from_rgb(197, 163, 107);
 pub const ERROR: Color32 = Color32::from_rgb(225, 125, 125);
 
+/// Use the system's installed Segoe UI on Windows. Do not redistribute fonts.
+/// egui's bundled proportional font remains the fallback on every platform.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("XarBold".into()))
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut bold_family = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("WINDIR") {
+        let directory = std::path::PathBuf::from(root).join("Fonts");
+        if let Ok(bytes) = std::fs::read(directory.join("segoeui.ttf")) {
+            fonts.font_data.insert("XarRegular".into(),egui::FontData::from_owned(bytes).into());
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0,"XarRegular".into());
+        }
+        if let Ok(bytes) = std::fs::read(directory.join("segoeuib.ttf")) {
+            fonts.font_data.insert("XarBold".into(),egui::FontData::from_owned(bytes).into());
+            bold_family.insert(0,"XarBold".into());
+        }
+    }
+    fonts.families.insert(egui::FontFamily::Name("XarBold".into()),bold_family);
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply(ctx: &egui::Context) {
+    install_fonts(ctx);
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 9.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
@@ -23,7 +49,7 @@ pub fn apply(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
     style.text_styles.insert(TextStyle::Button, FontId::proportional(13.0));
     style.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
-    style.text_styles.insert(TextStyle::Heading, FontId::proportional(19.0));
+    style.text_styles.insert(TextStyle::Heading, bold(19.0));
 
     let mut v = egui::Visuals::dark();
     v.panel_fill = WINDOW;
@@ -56,15 +82,15 @@ pub fn panel() -> egui::Frame {
     egui::Frame::default().fill(PANEL).inner_margin(16).stroke(Stroke::new(1.0, BORDER))
 }
 
-pub fn card() -> egui::Frame {
-    egui::Frame::default().fill(PANEL).inner_margin(0)
-        .corner_radius(CornerRadius::same(8)).stroke(Stroke::new(1.0, BORDER))
+pub fn footer() -> egui::Frame {
+    egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(16, 10))
+        .stroke(Stroke::new(1.0, BORDER))
 }
 
 pub fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(text).color(Color32::from_rgb(4, 22, 30)).strong())
+    egui::Button::new(egui::RichText::new(text).font(bold(14.0)).color(Color32::from_rgb(4, 22, 30)))
         .fill(CYAN).stroke(Stroke::new(1.0, Color32::from_rgb(100, 235, 250)))
-        .min_size(egui::vec2(146.0, 36.0))
+        .min_size(egui::vec2(164.0, 36.0))
 }
 
 pub fn heading(ui: &mut egui::Ui, text: &str) {
