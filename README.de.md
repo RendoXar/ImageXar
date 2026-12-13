@@ -6,9 +6,13 @@
 
 Windows x64 · Rust · GPL-3.0-only
 
-[Downloads](https://github.com/RendoXar/ImageXar/releases/latest) · [Quellcode](https://github.com/RendoXar/ImageXar) · [Fehler melden](https://github.com/RendoXar/ImageXar/issues) · [English](README.md)
+[Downloads](https://github.com/RendoXar/ImageXar/releases/latest) · [Quellcode](https://github.com/RendoXar/ImageXar) · [Fehler melden](https://github.com/RendoXar/ImageXar/issues) · [Xar-Familie](https://github.com/RendoXar#xar-utility-family)
+
+[English](README.md) · [Deutsch](README.de.md)
 
 </div>
+
+---
 
 ## Überblick
 
@@ -40,10 +44,10 @@ Die fertige EXE benötigt weder Rust noch einen Installer. Sie ist nicht digital
 Prüfsumme mit PowerShell ermitteln:
 
 ```powershell
-Get-FileHash .\ImageXar-v0.4.4-Windows-x64.zip -Algorithm SHA256
+Get-FileHash -LiteralPath '.\YOUR-DOWNLOADED-FILE.zip' -Algorithm SHA256
 ```
 
-Den Dateinamen gegebenenfalls an das heruntergeladene Release anpassen.
+`YOUR-DOWNLOADED-FILE.zip` durch den tatsächlichen Namen der heruntergeladenen ZIP ersetzen.
 
 ## Schutz der Originale
 
@@ -71,7 +75,7 @@ EXIF-Ausrichtung wird berücksichtigt. EXIF-, XMP- und ICC-Daten der Quelle werd
 
 Einstellungen werden unter `%APPDATA%\RendoXar\ImageXar\settings.json` gespeichert. Dazu gehören Vorlagen, Ordnerwahl, Konvertierungsoptionen, Sprache und die Verschiebeoption. Vorschauen und Bildausschnitte bleiben im Arbeitsspeicher.
 
-Keine Telemetrie oder Benutzerkonten. Optionale Updateprüfungen kontaktieren GitHub; Bilder werden nicht übertragen. Keine dauerhaften Vorschaucaches, anwendungseigenen Registry-Einträge, Hintergrunddienste oder permanenten Protokolle. Der ausdrückliche Einstellungsreset entfernt ImageXar-Einstellungen, nicht Bilder oder andere Xar-Anwendungen. Siehe [Xar Clean Storage Standard](docs/XAR-CLEAN-STORAGE.md).
+Keine Telemetrie oder Benutzerkonten. Optionale Updateprüfungen kontaktieren GitHub; Bilder werden nicht übertragen. Keine dauerhaften Vorschaucaches, anwendungseigenen Registry-Einträge, Hintergrunddienste oder permanenten Protokolle. Der ausdrückliche Einstellungsreset entfernt ImageXar-Einstellungen, nicht Bilder oder andere Xar-Anwendungen. Siehe [Xar Clean Storage Standard](https://github.com/RendoXar/ImageXar/blob/main/docs/XAR-CLEAN-STORAGE.md).
 
 ## Aus dem Quellcode bauen
 
@@ -90,4 +94,14 @@ Entwickelt mit Rust, egui/eframe, image, libwebp, rfd und serde. Versionshistori
 
 ImageXar ist freie Open-Source-Software unter der [GNU General Public License v3.0 only](LICENSE).
 
-Teil der Xar-Werkzeugfamilie · **by RendoXar**
+---
+
+<div align="center">
+
+**Xar utility family · by RendoXar**
+
+Eigenständig. Lokal. Auf das Wesentliche konzentriert.
+
+[RENDOXAR HQ](https://rendoxar.de/) · [GitHub](https://github.com/RendoXar)
+
+</div>
