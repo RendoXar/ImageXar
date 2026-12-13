@@ -235,7 +235,7 @@ impl ImageXar {
 
     fn start_batch(&mut self, ctx: &egui::Context) {
         if self.busy() || self.files.is_empty() { return; }
-        if self.output.is_none() && !self.choose_output() { return; }
+        if self.output.as_ref().is_none_or(|p| !p.is_dir()) && !self.choose_output() { return; }
         let Some(output) = self.output.clone() else { return };
         if !output.is_dir() {
             self.set_status(self.language.t("Zielordner nicht verfügbar.","Output folder unavailable."),true);
@@ -379,7 +379,7 @@ impl ImageXar {
         ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.separator();
-        ui.add_enabled_ui(!self.busy(), |ui| {
+        ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog, |ui| {
             let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 106.0), egui::Sense::click());
             let hovered = hit.hovered() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
             let p = ui.painter();
@@ -457,7 +457,7 @@ impl ImageXar {
         theme::section(ui, "sliders", l.t("Ausgabe", "Output"));
         ui.separator();
         egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_enabled_ui(!self.busy(), |ui| {
+            ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog, |ui| {
                 ui.label(RichText::new(l.t("Abmessungen", "Dimensions")).font(theme::bold(14.0)));
                 egui::ComboBox::from_id_salt("preset").width(ui.available_width())
                     .selected_text(self.prefs.presets.iter().find(|p|p.width==self.settings.width&&p.height==self.settings.height)
@@ -604,7 +604,7 @@ impl ImageXar {
         ui.horizontal(|ui| {
             theme::section(ui, "image", l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(self.selected.is_some() && !self.busy(),
+                if ui.add_enabled(self.selected.is_some() && !self.busy() && !self.confirm_move && !self.preset_dialog,
                     egui::Button::new(if self.preview.is_some() {
                         l.t("Vorschau aktualisieren", "Refresh preview")
                     } else { l.t("Vorschau erstellen", "Generate preview") })).clicked() {
@@ -669,7 +669,7 @@ impl ImageXar {
             ui.add_sized([width,32.0],egui::Label::new(RichText::new(&status)
                 .color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if ui.add_enabled(!busy && !self.files.is_empty(),theme::primary(l.t("Konvertieren","Convert"))).clicked(){
+                if ui.add_enabled(!busy && !self.files.is_empty() && !self.confirm_move && !self.preset_dialog,theme::primary(l.t("Konvertieren","Convert"))).clicked(){
                     if self.move_original {self.confirm_move=true;}else{self.start_batch(ctx);}
                 }
                 if ui.add_enabled(busy && self.progress.1>0,egui::Button::new(l.t("Abbrechen","Cancel")).min_size(egui::vec2(108.0,36.0))).clicked(){
@@ -747,7 +747,7 @@ impl eframe::App for ImageXar {
         self.poll(ctx);
         self.poll_thumbnail(ctx);
         if self.banner.is_none() { self.banner=Some(chrome::banner(ctx)); }
-        if !self.busy() {
+        if !self.busy() && !self.confirm_move && !self.preset_dialog {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 let mut paths = Vec::new();

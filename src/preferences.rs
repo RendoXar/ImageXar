@@ -42,15 +42,15 @@ impl Preferences {
     pub fn save(&self) -> Result<()> {
         let path=Self::path()?;
         fs::create_dir_all(path.parent().ok_or("No configuration folder")?)?;
-        let tmp=path.with_extension("tmp");
+        let tmp=path.with_extension(format!("{}.{}.tmp",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
         let bytes=serde_json::to_vec_pretty(self)?;
         {
             use std::io::Write;
-            let mut file=fs::File::create(&tmp)?;
+            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
         }
-        fs::rename(&tmp,&path)?;
+        if let Err(e)=fs::rename(&tmp,&path) {let _=fs::remove_file(&tmp);return Err(e.into());}
         Ok(())
     }
 }

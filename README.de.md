@@ -1,30 +1,37 @@
+<div align="center"><img src="assets/readme-banner.svg" alt="ImageXar" width="100%"></div>
+
 # ImageXar
 
-**Bilder lokal konvertieren und skalieren.** Ein kompaktes Rust-Werkzeug von RendoXar.
+**Bilder lokal konvertieren und skalieren.** Rust · Windows x64 · GPL-3.0 · Deutsch / Englisch.
 
-Entwicklungsstand 0.2.0 · zunächst Windows x64 · Deutsch / Englisch.
-
-Datei- und Ordnerimport, WebP/JPEG/PNG-Ausgabe, proportionale Größenanpassung, zentrierter Zuschnitt und Hintergrundfläche. Echte Ausgabevorschau, Dateigrößenvergleich, Stapelverarbeitung mit Fortschritt und Abbruch zwischen Bildern. Originale bleiben unverändert; vorhandene Dateien werden nie überschrieben. Metadaten werden nicht übernommen, EXIF-Ausrichtung wird berücksichtigt.
-
-Eingabe: PNG, JPEG, WebP, TIFF, GIF und BMP, jeweils erstes Bild. Ausgabe: 8 Bit pro Kanal. Eine Exportkonfiguration pro Stapel. AVIF, individuell gespeicherte Profile, interaktiver Zuschnitt, adaptiver Hintergrund, Metadatenübernahme und automatische Originalverschiebung sind noch nicht enthalten. Keine Farbprofilverwaltung.
-
-## Xar Design Master
-
-Kompakte integrierte Titelleiste, native Fensteraktionen, eingebetteter Schieferbanner (eigenständige Grafik, 960 × 76 Pixel), Cyan-Akzente und Vektoricons. Miniaturbilder werden bei Bedarf erzeugt. Die Dateiauswahl startet die echte Ausgabevorschau; Zoom zeigt die begrenzte Vorschauauflösung.
+Dateien und Ordner importieren, WebP/JPEG/PNG erzeugen, proportional skalieren, zentriert zuschneiden oder auffüllen. Eigene Abmessungsvorlagen speichern, bearbeiten und löschen. Echte Ausgabevorschau, Größenvergleich, Stapelverarbeitung und optionale Originalverschiebung.
 
 ## Start
 
-Rust (stable, Windows MSVC) und Visual Studio C++ Build Tools installieren:
+Nach Veröffentlichung das Windows-ZIP unter [Releases](https://github.com/RendoXar/ImageXar/releases) herunterladen, entpacken und `ImageXar.exe` starten. Die EXE ist nicht digital signiert; Windows kann deshalb SmartScreen anzeigen. Vor dem Start die veröffentlichte SHA-256-Prüfsumme vergleichen.
+
+1. Bilder hinzufügen.
+2. Abmessungen, Format und Qualität wählen.
+3. Vorschau ansehen und Zielordner festlegen.
+4. Konvertieren.
+
+**Originalverschiebung ist bei jedem Programmstart deaktiviert.** Nach ausdrücklicher Aktivierung und Bestätigung wird das Original erst nach erfolgreichem, geprüftem Export und bytegenau geprüfter Kopie entfernt. Namenskonflikte werden nummeriert, vorhandene Dateien nie ersetzt. Bei einem Verschiebefehler bleibt der erzeugte Export erhalten. Quelldateien während der Verarbeitung nicht anderweitig bearbeiten oder ersetzen. Dateisystem-Zeitstempel und Rechte werden beim Kopieren nicht garantiert übernommen.
+
+Vorlagen, Ordner und Sprache werden unter `%APPDATA%\ImageXar\settings.json` gespeichert.
+
+Eingabe: PNG, JPEG, WebP, TIFF, GIF, BMP (erstes Bild). Ausgabe: WebP/JPEG/PNG, 8 Bit. EXIF-Ausrichtung wird berücksichtigt, Quellmetadaten werden nicht übernommen. Keine ICC-Farbverwaltung, AVIF- oder Animationsexporte. Maximal 64 MiB, 12.000 px je Seite, 80 MP und 1.000 Dateien.
+
+## Quellcode bauen
+
+Rust stable (MSVC) und Visual Studio C++ Build Tools:
 
 ```powershell
 cargo test
-cargo run --release
+cargo build --release
 ```
 
-`cargo build --release` erzeugt `target/release/imagexar.exe`.
+Kein Electron, Node.js, Cloud-Dienst oder Telemetrie.
 
-Kein Electron, Node.js oder JavaScript. WebP nutzt libwebp über eine Rust-Bindung.
+**0.3.0 — Release-Kandidat.** Neuer Build und praktischer Test der Vorlagen und Originalverschiebung stehen vor der Veröffentlichung aus.
 
-Die Windows-Builds #1 und #2 (0.1.0 und 0.1.1) waren erfolgreich, die Kerntests bestanden und beide Anwendungen wurden gestartet. Version 0.2.0 setzt das Xar Design Master um. Neuer Build sowie native Fenster- und Sichtprüfung stehen noch aus.
-
-[English README](README.md) · GPL-3.0-only · by RendoXar
+[English README](README.md) · [Lizenz](LICENSE) · by RendoXar

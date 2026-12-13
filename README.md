@@ -1,60 +1,61 @@
-# ImageXar
+<div align="center">
 
-**Local image conversion and resizing.** A compact Rust desktop tool by RendoXar.
+<img src="assets/readme-banner.svg" alt="ImageXar — Local image processing by RendoXar" width="100%">
 
-Development version 0.2.0 · Windows x64 first · German / English.
+**Fast, focused, local image conversion.**
 
-ImageXar is independent of RendoXar HQ and the older GFX Studio. It uses a neutral graphite interface, no accounts, no telemetry and no network-based image processing.
+Windows x64 · Rust · GPL-3.0 · DE / EN
 
-## Xar Design Master
+[Downloads](https://github.com/RendoXar/ImageXar/releases) · [Deutsch](README.de.md)
 
-Compact custom title bar with native minimize, maximize, drag and resize commands, an embedded original slate banner, cyan accents and shared vector icons. Real file thumbnails are loaded on demand, and selecting a file automatically generates its encoded preview. Preview zoom displays the bounded preview image rather than the full-resolution original.
+</div>
 
-## Features
+## What ImageXar does
 
-- Select files or folders, or drop images into the window.
-- Import PNG, JPEG, WebP, TIFF, GIF and BMP (first image/frame only).
-- Export WebP (lossy or lossless), JPEG and PNG.
-- Original size, proportional resize, centered crop or padding.
-- Common size presets, custom dimensions and quality.
-- Compare the original with the actual encoded preview and file sizes.
-- Batch processing with progress, per-file results and cancellation between images.
-- Choose an output folder. Original files are read-only; existing outputs are never overwritten.
-- Source metadata is not copied to the output; EXIF orientation is applied before encoding.
+- Import individual images or folders, including drag and drop and optional subfolders.
+- Convert to WebP (lossy or lossless), JPEG and PNG.
+- Resize proportionally, crop to exact dimensions, pad with a solid background or retain the original size.
+- Save, edit and delete named custom dimension presets.
+- Compare real encoded previews, dimensions, sizes and compression savings.
+- Export batches locally, with per-file results and cancellation between images.
+- Optionally move originals to a separate folder after a verified export.
 
-The current development version uses one export configuration per batch and 8-bit output. No automatic original relocation, custom saved profiles, AVIF support, interactive crop handles, metadata retention or adaptive blurred background yet. ICC profiles are not preserved or color-managed. Metadata removal does not remove visible watermarks.
+No accounts, cloud processing, telemetry, Electron or Node.js.
+
+## Getting started
+
+Download a Windows x64 ZIP from [Releases](https://github.com/RendoXar/ImageXar/releases) once published. Extract it and run `ImageXar.exe`. No Rust installation is needed for the prebuilt executable. The portable executable is unsigned; Windows may show a SmartScreen warning. Check the published SHA-256 checksum before running it.
+
+1. Add images.
+2. Select a size preset or set your own dimensions; choose format and quality.
+3. Inspect the preview and select the output folder.
+4. Click **Convert**.
+
+### Original protection
+
+Moving originals is **off by default every time the application starts**. Enabling it requires a different destination folder and confirmation. Exports and archived originals use exclusive new filenames; conflicts are numbered. Before removing the source, ImageXar verifies the exported image and compares the original copy byte-for-byte. An unsuccessful move is reported separately from the already written export. Do not edit or replace source files concurrently during processing. Original content is preserved, but filesystem timestamps and permissions are not guaranteed to be copied.
+
+Presets, folder selections and language are stored locally in `%APPDATA%\ImageXar\settings.json` on Windows. The program itself is portable; its preferences are per user.
+
+## Formats and limits
+
+Input: PNG, JPEG, WebP, TIFF, GIF, BMP (first image/frame). Output: WebP, JPEG, PNG, 8 bits per channel. EXIF orientation is applied; source EXIF, XMP and ICC data are not copied. No ICC color management, AVIF or animation export. One output configuration per batch. Maximum source file size 64 MiB, 12,000 pixels per edge and 80 megapixels; up to 1,000 files per batch.
 
 ## Build from source
 
-Install stable Rust (MSVC toolchain on Windows) and Visual Studio C++ Build Tools, then run in this repository:
+Install stable Rust with the Windows MSVC toolchain and Visual Studio C++ Build Tools.
 
 ```powershell
 cargo test
-cargo run --release
-```
-
-For a standalone executable:
-
-```powershell
 cargo build --release
 ```
 
-Windows executable: `target/release/imagexar.exe`.
+Executable: `target/release/imagexar.exe`.
 
-The application is written in Rust, using egui/eframe, image and native file dialogs (rfd). WebP encoding uses libwebp through a Rust binding; there is no Electron, Node.js or JavaScript. No separate custom engine.
+The application uses egui/eframe, image, rfd, libwebp through a Rust binding and serde/serde_json for local preferences. The [manual Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) builds and tests the source and can prepare a draft release.
 
-## Source layout
+## Status
 
-- `src/main.rs` — desktop entry point
-- `src/theme.rs` — reusable Xar color, vector icons and spacing standard
-- `src/chrome.rs` — custom title bar, window commands and embedded banner
-- `src/app.rs` — interface and batch workflow
-- `src/processing.rs` — conversion and original protection, with four focused unit tests
+**0.3.0 — release candidate.** The 0.2.0 Windows build and four original core tests passed. The new custom presets and original relocation require the new build and a local smoke test before publication.
 
-- `assets/xar-banner.webp` — independent generated artwork, 960 × 76 pixels; embedded in the executable.
-
-## Development status
-
-Windows builds #1 and #2 (0.1.0 and 0.1.1) compiled and passed core tests; both applications were started successfully. Version 0.2.0 implements the Xar Design Master. Compilation and native visual/resize checks are pending. This is not a production release.
-
-GPL-3.0-only · by RendoXar.
+GPL-3.0-only · [License](LICENSE) · by RendoXar

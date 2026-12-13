@@ -1,8 +1,13 @@
 name: Build ImageXar for Windows
 
-# Manual only. No scheduled builds or automatic runs on pushes.
+# Manual only. A draft release is created only when explicitly selected.
 on:
   workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Prepare a draft GitHub release after a successful build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,6 +37,13 @@ jobs:
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release/imagexar.exe dist/ImageXar.exe
           Copy-Item LICENSE,README.md,README.de.md,Cargo.lock dist/
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $zip = "ImageXar-v$version-Windows-x64.zip"
+          Compress-Archive -Path dist/* -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          New-Item -ItemType Directory -Path release
+          Move-Item $zip,SHA256SUMS.txt release/
       - name: Upload portable package
         uses: actions/upload-artifact@v4
         with:
@@ -39,3 +51,34 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+      - name: Upload release files
+        if: inputs.draft_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImageXar-release-files
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    if: inputs.draft_release
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download verified package
+        uses: actions/download-artifact@v4
+        with:
+          name: ImageXar-release-files
+          path: release
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $tag = "v$version"
+          gh release create $tag "release/ImageXar-v$version-Windows-x64.zip" release/SHA256SUMS.txt --draft --target "$env:GITHUB_SHA" --title "ImageXar $version" --notes-file RELEASE-NOTES.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
