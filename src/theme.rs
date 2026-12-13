@@ -57,11 +57,11 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = FIELD;
     v.faint_bg_color = Color32::from_rgb(25, 32, 38);
     v.selection.bg_fill = Color32::from_rgb(20, 52, 62);
-    v.selection.stroke = Stroke::new(1.0, CYAN);
+    v.selection.stroke = Stroke::new(1.0_f32, CYAN);
     v.widgets.noninteractive.bg_fill = PANEL;
     v.widgets.noninteractive.weak_bg_fill = PANEL;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     for (widget, fill, border) in [
         (&mut v.widgets.inactive, Color32::from_rgb(29, 36, 42), BORDER),
         (&mut v.widgets.hovered, Color32::from_rgb(35, 48, 57), CYAN),
@@ -70,8 +70,8 @@ pub fn apply(ctx: &egui::Context) {
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
-        widget.bg_stroke = Stroke::new(1.0, border);
-        widget.fg_stroke = Stroke::new(1.5, TEXT);
+        widget.bg_stroke = Stroke::new(1.0_f32, border);
+        widget.fg_stroke = Stroke::new(1.5_f32, TEXT);
         widget.corner_radius = CornerRadius::same(6);
     }
     style.visuals = v;
@@ -79,17 +79,17 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn panel() -> egui::Frame {
-    egui::Frame::default().fill(PANEL).inner_margin(16).stroke(Stroke::new(1.0, BORDER))
+    egui::Frame::default().fill(PANEL).inner_margin(16).stroke(Stroke::new(1.0_f32, BORDER))
 }
 
 pub fn footer() -> egui::Frame {
     egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(16, 10))
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
 }
 
 pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).font(bold(14.0)).color(Color32::from_rgb(4, 22, 30)))
-        .fill(CYAN).stroke(Stroke::new(1.0, Color32::from_rgb(100, 235, 250)))
+        .fill(CYAN).stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 235, 250)))
         .min_size(egui::vec2(164.0, 36.0))
 }
 
@@ -148,7 +148,7 @@ pub fn window_icon() -> egui::IconData {
 /// Lightweight geometric UI symbols: no icon font or additional dependencies.
 pub fn symbol(p: &egui::Painter, r: egui::Rect, name: &str, color: Color32) {
     let at = |x: f32,y: f32| r.min + egui::vec2(x*r.width(),y*r.height());
-    let stroke = Stroke::new(1.5,color);
+    let stroke = Stroke::new(1.5_f32,color);
     let line = |a,b| { p.line_segment([a,b],stroke); };
     match name {
         "image" => {

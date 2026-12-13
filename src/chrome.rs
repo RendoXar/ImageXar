@@ -28,7 +28,7 @@ fn button(ui:&mut egui::Ui,rect:Rect,id:&str,label:&str,kind:&str,maximized:bool
         p.rect_filled(rect,4,if kind=="close" {Color32::from_rgb(152,48,57)} else {Color32::from_rgb(45,57,65)});
     }
     let c=rect.center();
-    let stroke=Stroke::new(1.4,theme::TEXT);
+    let stroke=Stroke::new(1.4_f32,theme::TEXT);
     match kind {
         "min" => {p.line_segment([c+egui::vec2(-5.0,0.0),c+egui::vec2(5.0,0.0)],stroke);}
         "max" => {
@@ -58,7 +58,7 @@ pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,
         if art.width()>0.0 {
             p.image(texture.id(),art,Rect::from_min_max(Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
         }
-        p.line_segment([r.left_bottom(),r.right_bottom()],Stroke::new(1.0,theme::BORDER));
+        p.line_segment([r.left_bottom(),r.right_bottom()],Stroke::new(1.0_f32,theme::BORDER));
         theme::logo(p,Rect::from_min_size(r.left_top()+egui::vec2(18.0,12.0),egui::vec2(40.0,40.0)));
         let name=product.strip_suffix("Xar").unwrap_or(product);
         let name_pos=r.left_top()+egui::vec2(68.0,32.0);
@@ -84,7 +84,7 @@ pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,
             let rect=Rect::from_min_size(egui::pos2(right-42.0-index*48.0,r.top()+33.0),egui::vec2(42.0,24.0));
             let hit=ui.interact(rect,ui.id().with(label),Sense::click());
             let selected=de==german;
-            ui.painter().rect(rect,5,theme::FIELD,Stroke::new(1.0,if selected||hit.hovered(){theme::CYAN}else{theme::BORDER}),egui::StrokeKind::Inside);
+            ui.painter().rect(rect,5,theme::FIELD,Stroke::new(1.0_f32,if selected||hit.hovered(){theme::CYAN}else{theme::BORDER}),egui::StrokeKind::Inside);
             ui.painter().text(rect.center(),Align2::CENTER_CENTER,label,FontId::proportional(12.0),theme::TEXT);
             if hit.clicked(){language=Some(de);}
         }

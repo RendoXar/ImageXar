@@ -362,7 +362,7 @@ impl ImageXar {
                         let selected = self.selected == Some(i);
                         let p = ui.painter();
                         p.rect(r, 7, if selected || hit.hovered() { egui::Color32::from_rgb(25, 38, 45) } else { egui::Color32::from_rgb(24, 30, 35) },
-                            egui::Stroke::new(1.0, if selected { theme::CYAN } else { theme::BORDER }), egui::StrokeKind::Inside);
+                            egui::Stroke::new(1.0_f32, if selected { theme::CYAN } else { theme::BORDER }), egui::StrokeKind::Inside);
                         let image_rect = egui::Rect::from_min_size(r.min + egui::vec2(8.0, 8.0), egui::vec2(62.0, 44.0));
                         p.rect_filled(image_rect,4,theme::FIELD);
                         if let Some(t) = thumb {
@@ -522,12 +522,12 @@ impl ImageXar {
         let status=if self.status.is_empty() {l.t("Bereit · lokale Verarbeitung","Ready · local processing").to_owned()}else{self.status.clone()};
         ui.horizontal(|ui|{
             let (mark,_)=ui.allocate_exact_size(egui::vec2(12.0,20.0),egui::Sense::hover());
-            ui.painter().line_segment([mark.left_bottom(),mark.right_top()],egui::Stroke::new(3.0,theme::CYAN));
+            ui.painter().line_segment([mark.left_bottom(),mark.right_top()],egui::Stroke::new(3.0_f32,theme::CYAN));
             ui.label(RichText::new("by RendoXar").font(theme::bold(12.0)).color(theme::TEXT));
             ui.separator();
             if busy {ui.spinner();}else {
                 let (r,_)=ui.allocate_exact_size(egui::vec2(13.0,13.0),egui::Sense::hover());
-                ui.painter().circle_stroke(r.center(),5.0,egui::Stroke::new(1.5,if self.status_error{theme::ERROR}else{theme::SUCCESS}));
+                ui.painter().circle_stroke(r.center(),5.0,egui::Stroke::new(1.5_f32,if self.status_error{theme::ERROR}else{theme::SUCCESS}));
             }
             ui.label(format!("{} {}",self.files.len(),l.t("Bilder","images")));
             let width=(ui.available_width()-310.0).max(40.0);
@@ -559,7 +559,7 @@ fn resize_label(l: Language, mode: Resize) -> &'static str {
 }
 
 fn dashed_border(p: &egui::Painter,r:egui::Rect,color:egui::Color32){
-    let stroke=egui::Stroke::new(1.0,color);
+    let stroke=egui::Stroke::new(1.0_f32,color);
     for (a,b) in [(r.left_top(),r.right_top()),(r.right_top(),r.right_bottom()),(r.right_bottom(),r.left_bottom()),(r.left_bottom(),r.left_top())] {
         let delta=b-a; let len=delta.length(); let mut x=3.0;
         while x<len-3.0 {
@@ -574,7 +574,7 @@ fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u3
     let width=ui.available_width();
     let (r, _) = ui.allocate_exact_size(egui::vec2(width,height),egui::Sense::hover());
     let p=ui.painter();
-    p.rect(r,8,theme::FIELD,egui::Stroke::new(1.0,theme::BORDER),egui::StrokeKind::Inside);
+    p.rect(r,8,theme::FIELD,egui::Stroke::new(1.0_f32,theme::BORDER),egui::StrokeKind::Inside);
     let mut zoom=false;
     if let Some((texture,(w,h)))=data {
         let s=texture.size_vec2();
@@ -583,7 +583,7 @@ fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u3
         p.image(texture.id(),dst,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
         let z=egui::Rect::from_min_size(r.max-egui::vec2(37.0,37.0),egui::vec2(29.0,29.0));
         let hit=ui.interact(z,ui.id().with("zoom-preview"),egui::Sense::click());
-        ui.painter().rect(z,5,theme::FIELD,egui::Stroke::new(1.0,if hit.hovered(){theme::CYAN}else{theme::BORDER}),egui::StrokeKind::Inside);
+        ui.painter().rect(z,5,theme::FIELD,egui::Stroke::new(1.0_f32,if hit.hovered(){theme::CYAN}else{theme::BORDER}),egui::StrokeKind::Inside);
         theme::symbol(ui.painter(),z.shrink(6.0),"zoom",theme::TEXT);
         zoom=hit.clicked();
         ui.label(RichText::new(format!("{w} × {h} px")).small().color(theme::MUTED));
@@ -597,7 +597,7 @@ fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u3
 fn metric(ui: &mut egui::Ui,label:&str,value:Option<String>,detail:Option<String>,color:egui::Color32,icon:&str){
     let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),84.0),egui::Sense::hover());
     let p=ui.painter();
-    p.rect(r,8,theme::PANEL,egui::Stroke::new(1.0,theme::BORDER),egui::StrokeKind::Inside);
+    p.rect(r,8,theme::PANEL,egui::Stroke::new(1.0_f32,theme::BORDER),egui::StrokeKind::Inside);
     theme::symbol(p,egui::Rect::from_min_size(r.min+egui::vec2(10.0,23.0),egui::vec2(22.0,22.0)),icon,theme::TEXT);
     let x=r.left()+42.0;
     let clip=egui::Rect::from_min_max(egui::pos2(x,r.top()),r.max-egui::vec2(5.0,0.0));
