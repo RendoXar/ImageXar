@@ -2,9 +2,13 @@
 
 **Local image conversion and resizing.** A compact Rust desktop tool by RendoXar.
 
-Development version 0.1.2 · Windows x64 first · German / English.
+Development version 0.2.0 · Windows x64 first · German / English.
 
 ImageXar is independent of RendoXar HQ and the older GFX Studio. It uses a neutral graphite interface, no accounts, no telemetry and no network-based image processing.
+
+## Xar Design Master
+
+Compact custom title bar with native minimize, maximize, drag and resize commands, a procedural slate banner, cyan accents and shared vector icons. Real file thumbnails are loaded on demand, and selecting a file automatically generates its encoded preview. Preview zoom displays the bounded preview image rather than the full-resolution original.
 
 ## Features
 
@@ -42,12 +46,13 @@ The application is written in Rust, using egui/eframe, image and native file dia
 ## Source layout
 
 - `src/main.rs` — desktop entry point
-- `src/theme.rs` — reusable Xar color and spacing standard
+- `src/theme.rs` — reusable Xar color, vector icons and spacing standard
+- `src/chrome.rs` — custom title bar, window commands and procedural banner
 - `src/app.rs` — interface and batch workflow
 - `src/processing.rs` — conversion and original protection, with four focused unit tests
 
 ## Development status
 
-Windows builds #1 and #2 (0.1.0 and 0.1.1) compiled and passed the core tests; both applications were started successfully. Version 0.1.2 refines the header, file count, quality slider and preview controls. Its build and visual acceptance are pending. This is not a production release.
+Windows builds #1 and #2 (0.1.0 and 0.1.1) compiled and passed core tests; both applications were started successfully. Version 0.2.0 implements the Xar Design Master. Compilation and native visual/resize checks are pending. This is not a production release.
 
 GPL-3.0-only · by RendoXar.

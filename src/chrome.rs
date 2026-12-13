@@ -147,7 +147,7 @@ pub fn resize_edges(ctx:&egui::Context){
     ];
     for (name,rect,direction,cursor) in edges {
         egui::Area::new(egui::Id::new(("resize",name))).order(egui::Order::Foreground)
-            .fixed_pos(rect.min).constrain(false).show(ctx,|ui|{
+            .fixed_pos(rect.min).movable(false).constrain(false).show(ctx,|ui|{
             let (_,hit)=ui.allocate_exact_size(rect.size(),Sense::click_and_drag());
             let hit=hit.on_hover_cursor(cursor);
             if hit.drag_started(){ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));}

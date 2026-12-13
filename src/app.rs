@@ -1,8 +1,9 @@
-use crate::theme;
+use crate::{chrome, theme};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle};
 use image::DynamicImage;
 use imagexar::processing::{self, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -42,6 +43,18 @@ struct Preview {
     output_bytes: u64,
 }
 
+struct ThumbData {
+    image: ColorImage,
+    dimensions: (u32, u32),
+    bytes: u64,
+}
+struct Thumb {
+    texture: TextureHandle,
+    dimensions: (u32, u32),
+    bytes: u64,
+}
+type ThumbReceiver = Receiver<(PathBuf, Option<ThumbData>)>;
+
 enum Event {
     Preview(processing::Result<PreviewData>),
     Progress { done: usize, total: usize, name: String, error: bool },
@@ -62,6 +75,12 @@ pub struct ImageXar {
     status: String,
     status_error: bool,
     results: Vec<(String, bool)>,
+    banner: Option<TextureHandle>,
+    thumbs: HashMap<PathBuf, Option<Thumb>>,
+    thumb_receiver: Option<ThumbReceiver>,
+    thumb_next: Option<PathBuf>,
+    preview_requested: bool,
+    zoom: Option<bool>,
 }
 
 impl Default for ImageXar {
@@ -71,6 +90,8 @@ impl Default for ImageXar {
             output: None, settings: Settings::default(), recursive: false,
             preview: None, receiver: None, cancel: Arc::new(AtomicBool::new(false)),
             progress: (0, 0), status: String::new(), status_error: false, results: Vec::new(),
+            banner: None, thumbs: HashMap::new(), thumb_receiver: None, thumb_next: None,
+            preview_requested: false, zoom: None,
         }
     }
 }
@@ -139,6 +160,7 @@ impl ImageXar {
         if self.selected.is_none() && !self.files.is_empty() {
             self.selected = Some(0);
             self.preview = None;
+            self.preview_requested = true;
         }
         let l = self.language;
         self.set_status(format!("{count} {}", l.t("Bilder hinzugefügt", "images added")), false);
@@ -146,9 +168,12 @@ impl ImageXar {
 
     fn remove_selected(&mut self) {
         if let Some(i) = self.selected {
-            self.files.remove(i);
+            let removed = self.files.remove(i);
+            self.thumbs.remove(&removed);
             self.selected = if self.files.is_empty() { None } else { Some(i.min(self.files.len()-1)) };
             self.preview = None;
+            self.preview_requested = self.selected.is_some();
+            self.zoom = None;
         }
     }
 
@@ -165,6 +190,8 @@ impl ImageXar {
         let settings = self.settings.clone();
         let (tx, rx) = mpsc::channel();
         self.receiver = Some(rx);
+        self.preview_requested = false;
+        self.zoom = None;
         self.preview = None;
         self.progress = (0, 0);
         self.set_status(self.language.t("Vorschau wird erstellt …", "Generating preview …"), false);
@@ -247,21 +274,66 @@ impl ImageXar {
         }
     }
 
+    // Only visible rows request thumbnails; one bounded decoder worker at a time.
+    fn poll_thumbnail(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.thumb_receiver else { return };
+        match rx.try_recv() {
+            Ok((path, data)) => {
+                self.thumb_receiver = None;
+                if self.files.contains(&path) {
+                    let thumb = data.map(|d| Thumb {
+                        texture: ctx.load_texture("file-thumbnail", d.image, egui::TextureOptions::LINEAR),
+                        dimensions: d.dimensions, bytes: d.bytes,
+                    });
+                    self.thumbs.insert(path, thumb);
+                }
+            }
+            Err(TryRecvError::Disconnected) => { self.thumb_receiver = None; }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn start_thumbnail(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.thumb_next.take() else { return };
+        if self.busy() || self.thumb_receiver.is_some() || self.thumbs.contains_key(&path) { return; }
+        let (tx, rx) = mpsc::channel();
+        self.thumb_receiver = Some(rx);
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let data = processing::load(&path).ok().map(|(img, bytes)| {
+                let dimensions = (img.width(), img.height());
+                let thumb = img.thumbnail(112, 80).to_rgba8();
+                let image = ColorImage::from_rgba_unmultiplied([thumb.width() as usize, thumb.height() as usize], thumb.as_raw());
+                ThumbData { image, dimensions, bytes }
+            });
+            let _ = tx.send((path, data));
+            ctx.request_repaint();
+        });
+    }
+
     fn library(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
-        theme::heading(ui, l.t("Dateien", "Files"));
+        theme::section(ui, "image", l.t("Bilder", "Images"));
         ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.separator();
         ui.add_enabled_ui(!self.busy(), |ui| {
-            let drop = egui::Button::new(RichText::new(l.t("+  Bilder hier ablegen\noder auswählen", "+  Drop images here\nor browse")).size(14.0))
-                .fill(theme::FIELD).stroke(egui::Stroke::new(1.0, theme::BORDER));
-            if ui.add_sized([ui.available_width(), 88.0], drop).clicked() {
+            let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 106.0), egui::Sense::click());
+            let hovered = hit.hovered() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+            let p = ui.painter();
+            p.rect_filled(r, 8, if hovered { egui::Color32::from_rgb(15, 41, 49) } else { theme::FIELD });
+            dashed_border(p, r.shrink(1.0), theme::CYAN);
+            theme::symbol(p, egui::Rect::from_center_size(egui::pos2(r.center().x,r.top()+28.0),egui::vec2(28.0,28.0)), "upload", theme::TEXT);
+            p.text(egui::pos2(r.center().x,r.top()+63.0),egui::Align2::CENTER_CENTER,
+                l.t("Bilder hier ablegen", "Drop images here"),egui::FontId::proportional(14.0),theme::TITLE);
+            p.text(egui::pos2(r.center().x,r.top()+82.0),egui::Align2::CENTER_CENTER,
+                l.t("oder auswählen", "or browse"),egui::FontId::proportional(12.0),theme::MUTED);
+            if hit.clicked() {
                 if let Some(paths) = rfd::FileDialog::new().add_filter(l.t("Bilder", "Images"), EXTENSIONS).pick_files() {
                     self.add_files(paths);
                 }
             }
-            if ui.button(l.t("Ordner hinzufügen", "Add folder")).clicked() {
+            if ui.add_sized([ui.available_width(), 34.0], egui::Button::new(l.t("Ordner hinzufügen", "Add folder"))).clicked() {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     self.add_files(folder_images(&dir, self.recursive, MAX_FILES - self.files.len()));
                 }
@@ -273,27 +345,54 @@ impl ImageXar {
                     self.remove_selected();
                 }
                 if ui.add_enabled(!self.files.is_empty(), egui::Button::new(l.t("Leeren", "Clear"))).clicked() {
-                    self.files.clear(); self.selected = None; self.preview = None;
+                    self.files.clear(); self.thumbs.clear(); self.selected = None; self.preview = None;
+                    self.preview_requested = false; self.zoom = None;
                 }
             });
-            egui::ScrollArea::vertical().id_salt("files").auto_shrink([false, false]).show(ui, |ui| {
-                for (i, path) in self.files.iter().enumerate() {
-                    let response = ui.selectable_label(self.selected == Some(i), filename(path))
-                        .on_hover_text(path.display().to_string());
-                    if response.clicked() && self.selected != Some(i) {
-                        self.selected = Some(i);
-                        self.preview = None;
+            egui::ScrollArea::vertical().id_salt("files").auto_shrink([false, false])
+                .show_rows(ui, 60.0, self.files.len(), |ui, range| {
+                    for i in range {
+                        let path = &self.files[i];
+                        if !self.thumbs.contains_key(path) && self.thumb_next.is_none() {
+                            self.thumb_next = Some(path.clone());
+                        }
+                        let thumb = self.thumbs.get(path).and_then(|v| v.as_ref());
+                        let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 60.0), egui::Sense::click());
+                        let hit = hit.on_hover_text(path.display().to_string());
+                        let selected = self.selected == Some(i);
+                        let p = ui.painter();
+                        p.rect(r, 7, if selected || hit.hovered() { egui::Color32::from_rgb(25, 38, 45) } else { egui::Color32::from_rgb(24, 30, 35) },
+                            egui::Stroke::new(1.0, if selected { theme::CYAN } else { theme::BORDER }), egui::StrokeKind::Inside);
+                        let image_rect = egui::Rect::from_min_size(r.min + egui::vec2(8.0, 8.0), egui::vec2(62.0, 44.0));
+                        p.rect_filled(image_rect,4,theme::FIELD);
+                        if let Some(t) = thumb {
+                            let s = t.texture.size_vec2();
+                            let scale = (image_rect.width()/s.x).min(image_rect.height()/s.y);
+                            let dst = egui::Rect::from_center_size(image_rect.center(),s*scale);
+                            p.image(t.texture.id(),dst,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
+                        } else {
+                            theme::symbol(p, image_rect.shrink(13.0), "image", theme::MUTED);
+                        }
+                        let text_rect=egui::Rect::from_min_max(egui::pos2(image_rect.right()+9.0,r.top()+4.0),r.max-egui::vec2(7.0,4.0));
+                        let text_p=p.with_clip_rect(text_rect.intersect(ui.clip_rect()));
+                        text_p.text(egui::pos2(text_rect.left(),r.top()+21.0),egui::Align2::LEFT_CENTER,filename(path),
+                            egui::FontId::proportional(13.0),theme::TITLE);
+                        let info=thumb.map(|t|format!("{} × {} · {}",t.dimensions.0,t.dimensions.1,size(t.bytes)))
+                            .unwrap_or_else(||path.extension().unwrap_or_default().to_string_lossy().to_uppercase());
+                        text_p.text(egui::pos2(text_rect.left(),r.top()+41.0),egui::Align2::LEFT_CENTER,info,
+                            egui::FontId::proportional(11.0),theme::MUTED);
+                        if hit.clicked() && !selected {
+                            self.selected=Some(i); self.preview=None; self.preview_requested=true; self.zoom=None;
+                        }
                     }
-                    ui.add_space(3.0);
-                }
-            });
+                });
         });
     }
 
     fn options(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
         let old = self.settings.clone();
-        theme::heading(ui, l.t("Ausgabe", "Output"));
+        theme::section(ui, "sliders", l.t("Ausgabe", "Output"));
         ui.separator();
         egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_enabled_ui(!self.busy(), |ui| {
@@ -355,7 +454,7 @@ impl ImageXar {
                 } else {
                     ui.label(RichText::new(l.t("Noch nicht gewählt", "Not selected")).color(theme::MUTED));
                 }
-                if ui.button(l.t("Ordner wählen", "Choose folder")).clicked() { self.choose_output(); }
+                if ui.add_sized([ui.available_width(), 34.0], egui::Button::new(l.t("Ordner wählen", "Choose folder"))).clicked() { self.choose_output(); }
                 ui.separator();
                 ui.collapsing(l.t("Weitere Informationen", "More information"), |ui| {
                     ui.label(l.t("Originale bleiben unverändert. Ausgaben erhalten bei Namenskonflikten eine Nummer. Metadaten werden nicht übernommen.", "Originals remain unchanged. Output names are numbered on conflicts. Source metadata is not copied."));
@@ -363,13 +462,13 @@ impl ImageXar {
                 });
             });
         });
-        if old != self.settings { self.preview = None; }
+        if old != self.settings { self.preview = None; self.zoom = None; }
     }
 
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let l = self.language;
         ui.horizontal(|ui| {
-            theme::heading(ui, l.t("Vorschau", "Preview"));
+            theme::section(ui, "image", l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(self.selected.is_some() && !self.busy(),
                     egui::Button::new(if self.preview.is_some() {
@@ -380,28 +479,37 @@ impl ImageXar {
             });
         });
         ui.separator();
-        let height = (ui.available_height() * 0.52).clamp(160.0, 420.0);
+        let height = (ui.available_height() * 0.58).clamp(150.0, 520.0);
+        let format = if self.settings.format == Format::Png || self.settings.lossless && self.settings.format == Format::WebP {
+            self.settings.format.label().to_owned()
+        } else { format!("{}, {} %",self.settings.format.label(),self.settings.quality) };
+        let mut zoom = None;
         ui.columns(2, |cols| {
             let p = self.preview.as_ref();
-            image_panel(&mut cols[0], l.t("Original", "Original"),
-                p.map(|p| (&p.original, p.original_size)), height, if self.selected.is_some() { l.t("Vorschau erstellen", "Generate preview") } else { l.t("Bild auswählen", "Select an image") });
-            image_panel(&mut cols[1], l.t("Ausgabe", "Output"),
-                p.map(|p| (&p.output, p.output_size)), height, l.t("Vorschau erstellen", "Generate preview"));
+            if image_panel(&mut cols[0], l.t("Original", "Original"),
+                p.map(|p| (&p.original, p.original_size)), height,
+                if self.selected.is_some() { l.t("Vorschau erstellen", "Generate preview") } else { l.t("Bild auswählen", "Select an image") }) { zoom=Some(false); }
+            if image_panel(&mut cols[1], &format!("{} ({format})",l.t("Ausgabe","Output")),
+                p.map(|p| (&p.output, p.output_size)), height, l.t("Vorschau erstellen", "Generate preview")) { zoom=Some(true); }
         });
-        ui.add_space(4.0);
+        if zoom.is_some() { self.zoom=zoom; }
+        ui.add_space(6.0);
         ui.columns(3, |cols| {
             let p = self.preview.as_ref();
-            metric(&mut cols[0], l.t("Originaldatei", "Original size"), p.map(|p| size(p.input_bytes)), theme::TEXT);
-            metric(&mut cols[1], l.t("Ausgabedatei", "Output size"), p.map(|p| size(p.output_bytes)), theme::TEXT);
+            metric(&mut cols[0], l.t("Originaldatei", "Original size"), p.map(|p| size(p.input_bytes)),
+                p.map(|p|format!("{} × {} px",p.original_size.0,p.original_size.1)), theme::TEXT,"file");
+            metric(&mut cols[1], l.t("Ausgabedatei", "Output size"), p.map(|p| size(p.output_bytes)),
+                p.map(|p|format!("{} × {} px",p.output_size.0,p.output_size.1)), theme::TEXT,"file");
             let saving = p.filter(|p| p.input_bytes > 0).map(|p| 100.0 - p.output_bytes as f64 / p.input_bytes as f64 * 100.0);
             metric(&mut cols[2], l.t("Ersparnis", "Savings"), saving.map(|x| format!("{x:.1} %")),
-                match saving { Some(x) if x < 0.0 => theme::WARNING, Some(_) => theme::SUCCESS, None => theme::MUTED });
+                p.map(|p|if p.input_bytes>=p.output_bytes {size(p.input_bytes-p.output_bytes)} else {format!("+{}",size(p.output_bytes-p.input_bytes))}),
+                match saving { Some(x) if x < 0.0 => theme::WARNING, Some(_) => theme::SUCCESS, None => theme::MUTED },"chart");
         });
         ui.separator();
-        theme::heading(ui, l.t("Ergebnisse", "Results"));
+        theme::section(ui, "chart", l.t("Ergebnisse", "Results"));
         egui::ScrollArea::vertical().id_salt("results").auto_shrink([false, false]).show(ui, |ui| {
             if self.results.is_empty() {
-                ui.label(RichText::new(l.t("Noch kein Export ausgeführt.", "No export yet.")).color(theme::MUTED));
+                ui.label(RichText::new(if self.files.is_empty() { l.t("Noch kein Export ausgeführt.", "No export yet.") } else { l.t("Bereit zur Konvertierung. Wähle einen Zielordner und starte den Export.", "Ready to convert. Select an output folder and start export.") }).color(theme::MUTED));
             }
             for (name, error) in &self.results {
                 ui.label(RichText::new(name).color(if *error { theme::ERROR } else { theme::SUCCESS }));
@@ -413,7 +521,9 @@ impl ImageXar {
         let l = self.language;
         let busy = self.busy();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("by RendoXar").small().color(theme::MUTED));
+            let (mark,_) = ui.allocate_exact_size(egui::vec2(12.0,20.0),egui::Sense::hover());
+            ui.painter().line_segment([mark.left_bottom(),mark.right_top()],egui::Stroke::new(3.0,theme::CYAN));
+            ui.label(RichText::new("by RendoXar").small().color(theme::TEXT));
             ui.separator();
             if busy { ui.spinner(); }
             ui.label(format!("{} {}", self.files.len(), l.t("Bilder", "images")));
@@ -444,38 +554,60 @@ fn resize_label(l: Language, mode: Resize) -> &'static str {
     }
 }
 
-fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u32, u32))>, height: f32, placeholder: &str) {
-    ui.label(RichText::new(title).strong());
-    let width = ui.available_width();
-    theme::card().fill(theme::FIELD)
-        .show(ui, |ui| {
-            ui.allocate_ui_with_layout(egui::vec2((width - 2.0).max(1.0), height),
-                egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
-                if let Some((texture, _)) = data {
-                    let original = texture.size_vec2();
-                    let scale = ((width - 8.0) / original.x).min((height - 8.0) / original.y).min(1.0).max(0.01);
-                    ui.image((texture.id(), original * scale));
-                } else {
-                    ui.label(RichText::new(placeholder).color(theme::MUTED));
-                }
-            });
-        });
-    if let Some((_, (w, h))) = data {
-        ui.label(RichText::new(format!("{w} × {h} px")).small().color(theme::MUTED));
+fn dashed_border(p: &egui::Painter,r:egui::Rect,color:egui::Color32){
+    let stroke=egui::Stroke::new(1.0,color);
+    for (a,b) in [(r.left_top(),r.right_top()),(r.right_top(),r.right_bottom()),(r.right_bottom(),r.left_bottom()),(r.left_bottom(),r.left_top())] {
+        let delta=b-a; let len=delta.length(); let mut x=3.0;
+        while x<len-3.0 {
+            p.line_segment([a+delta*(x/len),a+delta*((x+5.0).min(len-3.0)/len)],stroke);
+            x+=9.0;
+        }
     }
 }
 
-fn metric(ui: &mut egui::Ui, label: &str, value: Option<String>, color: egui::Color32) {
-    theme::card().inner_margin(8).show(ui, |ui| {
-        ui.set_min_width((ui.available_width() - 2.0).max(0.0));
-        ui.label(RichText::new(label).small().color(theme::MUTED));
-        ui.label(RichText::new(value.unwrap_or_else(|| "—".into())).size(18.0).color(color).strong());
-    });
+fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u32, u32))>, height: f32, placeholder: &str)->bool {
+    ui.label(RichText::new(title).strong().color(theme::TITLE));
+    let width=ui.available_width();
+    let (r, _) = ui.allocate_exact_size(egui::vec2(width,height),egui::Sense::hover());
+    let p=ui.painter();
+    p.rect(r,8,theme::FIELD,egui::Stroke::new(1.0,theme::BORDER),egui::StrokeKind::Inside);
+    let mut zoom=false;
+    if let Some((texture,(w,h)))=data {
+        let s=texture.size_vec2();
+        let scale=((r.width()-12.0)/s.x).min((r.height()-12.0)/s.y).max(0.01);
+        let dst=egui::Rect::from_center_size(r.center(),s*scale);
+        p.image(texture.id(),dst,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
+        let z=egui::Rect::from_min_size(r.max-egui::vec2(37.0,37.0),egui::vec2(29.0,29.0));
+        let hit=ui.interact(z,ui.id().with("zoom-preview"),egui::Sense::click());
+        ui.painter().rect(z,5,theme::FIELD,egui::Stroke::new(1.0,if hit.hovered(){theme::CYAN}else{theme::BORDER}),egui::StrokeKind::Inside);
+        theme::symbol(ui.painter(),z.shrink(6.0),"zoom",theme::TEXT);
+        zoom=hit.clicked();
+        ui.label(RichText::new(format!("{w} × {h} px")).small().color(theme::MUTED));
+    } else {
+        p.text(r.center(),egui::Align2::CENTER_CENTER,placeholder,egui::FontId::proportional(13.0),theme::MUTED);
+        ui.label(RichText::new("—").small().color(theme::MUTED));
+    }
+    zoom
+}
+
+fn metric(ui: &mut egui::Ui,label:&str,value:Option<String>,detail:Option<String>,color:egui::Color32,icon:&str){
+    let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),84.0),egui::Sense::hover());
+    let p=ui.painter();
+    p.rect(r,8,theme::PANEL,egui::Stroke::new(1.0,theme::BORDER),egui::StrokeKind::Inside);
+    theme::symbol(p,egui::Rect::from_min_size(r.min+egui::vec2(10.0,23.0),egui::vec2(22.0,22.0)),icon,theme::TEXT);
+    let x=r.left()+42.0;
+    let clip=egui::Rect::from_min_max(egui::pos2(x,r.top()),r.max-egui::vec2(5.0,0.0));
+    let p=p.with_clip_rect(clip.intersect(ui.clip_rect()));
+    p.text(egui::pos2(x,r.top()+17.0),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(12.0),theme::MUTED);
+    p.text(egui::pos2(x,r.top()+40.0),egui::Align2::LEFT_CENTER,value.unwrap_or_else(||"—".into()),egui::FontId::proportional(21.0),color);
+    p.text(egui::pos2(x,r.top()+65.0),egui::Align2::LEFT_CENTER,detail.unwrap_or_default(),egui::FontId::proportional(12.0),theme::MUTED);
 }
 
 impl eframe::App for ImageXar {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        self.poll_thumbnail(ctx);
+        if self.banner.is_none() { self.banner=Some(chrome::banner(ctx)); }
         if !self.busy() {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
@@ -487,22 +619,34 @@ impl eframe::App for ImageXar {
                 self.add_files(paths);
             }
         }
-        egui::TopBottomPanel::top("header").frame(theme::header()).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("ImageXar").size(18.0).color(theme::TITLE));
-                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().color(theme::MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.language, Language::English, "EN");
-                    ui.selectable_value(&mut self.language, Language::German, "DE");
-                });
-            });
-        });
+        if let Some(banner)=&self.banner {
+            let l=self.language;
+            if let Some(de)=chrome::show(ctx,banner,"ImageXar",env!("CARGO_PKG_VERSION"),
+                l.t("Bildverarbeitung · Konvertieren · Anpassen · Optimieren","Image processing · Convert · Resize · Optimize"),l==Language::German) {
+                self.language=if de {Language::German}else{Language::English};
+            }
+        }
         egui::TopBottomPanel::bottom("footer").frame(theme::panel()).show(ctx, |ui| self.footer(ui, ctx));
-        egui::SidePanel::left("library").default_width(238.0).min_width(190.0).max_width(330.0)
+        egui::SidePanel::left("library").default_width(285.0).min_width(230.0).max_width(350.0)
             .resizable(true).frame(theme::panel()).show(ctx, |ui| self.library(ui));
-        egui::SidePanel::right("output").default_width(290.0).min_width(240.0).max_width(360.0)
+        egui::SidePanel::right("output").default_width(310.0).min_width(260.0).max_width(370.0)
             .resizable(true).frame(theme::panel()).show(ctx, |ui| self.options(ui));
         egui::CentralPanel::default().frame(egui::Frame::default().fill(theme::WINDOW).inner_margin(16))
             .show(ctx, |ui| self.center(ui, ctx));
+        if self.preview_requested && !self.busy() { self.start_preview(ctx); }
+        self.start_thumbnail(ctx);
+        if let (Some(output),Some(preview))=(self.zoom,self.preview.as_ref()) {
+            let mut open=true;
+            let texture=if output {&preview.output}else{&preview.original};
+            let title=if output {self.language.t("Ausgabevorschau","Output preview")}else{self.language.t("Originalvorschau","Original preview")};
+            egui::Window::new(title).open(&mut open).collapsible(false).resizable(true)
+                .default_width((ctx.screen_rect().width()*0.7).min(1000.0)).show(ctx,|ui|{
+                    let s=texture.size_vec2();
+                    let scale=(ui.available_width()/s.x).min((ctx.screen_rect().height()*0.72)/s.y).min(1.0);
+                    ui.image((texture.id(),s*scale.max(0.01)));
+                });
+            if !open {self.zoom=None;}
+        }
+        chrome::resize_edges(ctx);
     }
 }
