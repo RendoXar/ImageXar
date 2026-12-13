@@ -1,10 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod updater;
 mod chrome;
 mod theme;
 
 fn main() -> eframe::Result<()> {
+    if updater::helper_mode(){return Ok(());}
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_decorations(false)

@@ -63,11 +63,15 @@ ImageXar reserves new filenames without overwriting existing files. It checks th
 
 EXIF orientation is applied. Source EXIF, XMP and ICC payloads are not copied. ICC color management, AVIF and animation export are not supported. Keeping original dimensions does not imply a byte-identical or color-managed export.
 
+## Updates
+
+Open **Settings** in the footer to check for published releases. Optional startup checks are off by default. Download, SHA-256 verification and installation are separate steps; installation requires approval and restarts the portable executable. Use the standard executable filename and a writable program directory. A temporary helper waits for the application to exit, retains a recovery copy until startup is confirmed and cleans its own files after success. Unsigned releases are verified by HTTPS and SHA-256, not by publisher signature.
+
 ## Local data and privacy
 
 Settings are stored in `%APPDATA%\RendoXar\ImageXar\settings.json`. This includes presets, selected directories, conversion options, language and the relocation switch. Preview textures and crop selections stay in memory.
 
-No telemetry, accounts, persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](docs/XAR-CLEAN-STORAGE.md).
+No telemetry or accounts. Optional update checks contact GitHub; no image files are uploaded. No persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](docs/XAR-CLEAN-STORAGE.md).
 
 ## Build from source
 
@@ -78,7 +82,7 @@ cargo test
 cargo build --release
 ```
 
-Executable: `target/release/imagexar.exe`. The [manual Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) runs tests, builds the executable and optionally prepares a draft release with SHA-256 checksums.
+Executable: `target/release/imagexar.exe`. The [Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) runs tests, builds the executable and prepares a draft release on version-file changes on main. Manual builds remain available; publication is explicit.
 
 Built with Rust, egui/eframe, image, libwebp, rfd and serde. Release history and binaries are available under [Releases](https://github.com/RendoXar/ImageXar/releases).
 

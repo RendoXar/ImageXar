@@ -43,6 +43,7 @@ pub struct Preferences {
     pub archive: Option<PathBuf>,
     pub move_original: bool,
     pub english: bool,
+    pub auto_update: bool,
     pub settings: processing::Settings,
     pub recursive: bool,
     pub selected_preset: Option<PresetChoice>,

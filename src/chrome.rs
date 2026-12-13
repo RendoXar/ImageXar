@@ -3,7 +3,6 @@ use crate::theme;
 use eframe::egui::{self, Color32, FontId, Stroke, Vec2, Pos2, Rect, Sense, Align2, TextureHandle};
 
 pub const HEIGHT: f32 = 64.0;
-const LANGUAGES: [(bool, &str); 2] = [(true,"Deutsch"),(false,"English")];
 
 /// Independent, original banner artwork embedded in the executable.
 /// The image is decoded once; no files or network requests at runtime.
@@ -48,8 +47,7 @@ fn button(ui:&mut egui::Ui,rect:Rect,id:&str,label:&str,kind:&str,maximized:bool
     response.clicked()
 }
 
-pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,subtitle:&str,german:bool)->Option<bool>{
-    let mut language=None;
+pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,subtitle:&str,german:bool){
     egui::TopBottomPanel::top("xar_header").exact_height(HEIGHT)
         .frame(egui::Frame::default().fill(theme::WINDOW)).show(ctx,|ui|{
         let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),HEIGHT),Sense::hover());
@@ -81,23 +79,7 @@ pub fn show(ctx:&egui::Context,texture:&TextureHandle,product:&str,version:&str,
         if button(ui,control(1.0),"close",if german{"Schließen"}else{"Close"},"close",maximized){ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         if button(ui,control(2.0),"max",if german{"Maximieren / Wiederherstellen"}else{"Maximize / Restore"},"max",maximized){ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));}
         if button(ui,control(3.0),"min",if german{"Minimieren"}else{"Minimize"},"min",maximized){ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));}
-        let rect=Rect::from_min_size(egui::pos2(right-126.0,r.top()+33.0),egui::vec2(126.0,24.0));
-        {
-            let mut child=ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            let ui=&mut child;
-            ui.spacing_mut().interact_size.y=24.0;
-            ui.spacing_mut().button_padding=egui::vec2(6.0,3.0);
-            let mut selected=german;
-            egui::ComboBox::from_id_salt("xar-language").width(112.0)
-                .selected_text(if german{"Deutsch"}else{"English"}).show_ui(ui,|ui|{
-                    for (de,name) in LANGUAGES{
-                        ui.selectable_value(&mut selected,de,name);
-                    }
-                });
-            if selected!=german {language=Some(selected);}
-        }
     });
-    language
 }
 
 /// Native resize commands on the eight borders of the undecorated viewport.

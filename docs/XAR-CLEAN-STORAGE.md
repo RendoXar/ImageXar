@@ -14,3 +14,5 @@ Applies to the Xar utility family.
 ImageXar stores images and crop selections in memory. Only the settings JSON is intended to persist, outside the user's chosen export and original destinations.
 
 The original-relocation preference is remembered, but defaults to disabled for new and older settings without the option. Each relocation batch requires explicit confirmation with both destinations shown. The original source is removed only after the export and archive copy have been checked. Do not edit or replace sources concurrently.
+
+Updates are optional and contact only the public GitHub release endpoints over HTTPS. Verified executable downloads stay in RAM until explicit installation. A unique app-owned staging directory beside the portable executable contains the helper, replacement and recovery copy. Successful startup confirms cleanup; failed or interrupted updates may retain recovery files. Never recursively delete an update directory or unrelated files.

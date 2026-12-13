@@ -1,12 +1,8 @@
-# ImageXar 0.4.4
+# ImageXar 0.5.0
 
-Maintenance release including the unpublished 0.4.3 improvements.
+- Separate native program settings window in the footer, including language, local reset and optional update checks.
+- Portable self-update from published GitHub releases: SHA-256 verification, explicit installation, exit, replacement and restart. Recovery copy retained until startup confirmation.
+- Automatic Windows builds and draft releases on Cargo.toml changes on main; publication remains manual.
+- Includes all 0.4.4 changes: embedded Xar icon, persistent original relocation switch, confirmed destinations and independent presets.
 
-- Keep original dimensions directly from the size menu.
-- Distinguish built-in and custom presets with identical pixel dimensions; remember the selected preset.
-- Embed the Xar icon in the Windows executable (seven sizes from 16 to 256 px) and Windows product metadata.
-- Remember the original-relocation switch across restarts. New installations and older settings without this preference default to off.
-- Select and display both destination folders before confirming each relocation batch.
-- Decode the captured source bytes for relocation so export and archive refer to the same input; retain the existing verification and non-overwriting file creation.
-
-Portable Windows x64 ZIP. Extract and run ImageXar.exe. The executable is unsigned; verify SHA256SUMS.txt against the ZIP. No accounts, telemetry, installer or background service.
+Windows x64. Unsigned; verify SHA256SUMS.txt. No launcher or installer required.

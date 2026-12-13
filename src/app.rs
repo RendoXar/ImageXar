@@ -93,6 +93,9 @@ pub struct ImageXar {
     confirm_reset: bool,
     preferences_unsaved: bool,
     selected_preset: Option<PresetChoice>,
+    system_settings: bool,
+    updating:bool,
+    updater: crate::updater::Updater,
 }
 
 impl Default for ImageXar {
@@ -115,6 +118,7 @@ impl Default for ImageXar {
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
             preferences_unsaved: false,
+            system_settings:false,updating:false,updater:Default::default(),
         }
     }
 }
@@ -636,7 +640,6 @@ impl ImageXar {
                 ui.collapsing(l.t("Weitere Informationen", "More information"), |ui| {
                     ui.label(l.t("Originale bleiben unverändert, sofern Verschieben deaktiviert ist. Namenskonflikte werden nummeriert. Metadaten werden nicht übernommen.", "Originals remain unchanged unless moving is enabled. Conflicting names are numbered. Source metadata is not copied."));
                     ui.label(l.t("Animationen: nur erstes Bild. Ausgabe: 8 Bit pro Kanal.", "Animations: first frame only. Output: 8 bits per channel."));
-                    if ui.button(l.t("Lokale Einstellungen entfernen","Remove local settings")).clicked(){self.confirm_reset=true;}
                 });
             });
         });
@@ -788,6 +791,9 @@ impl ImageXar {
             let (mark,_)=ui.allocate_exact_size(egui::vec2(12.0,20.0),egui::Sense::hover());
             ui.painter().line_segment([mark.left_bottom(),mark.right_top()],egui::Stroke::new(3.0_f32,theme::CYAN));
             ui.label(RichText::new("by RendoXar").font(theme::bold(12.0)).color(theme::TEXT));
+            ui.separator();
+            let label=if self.updater.available(){l.t("Update verfügbar","Update available")}else{l.t("Einstellungen","Settings")};
+            if ui.button(label).clicked(){self.system_settings=true;}
             ui.separator();
             if busy {ui.spinner();}else {
                 let (r,_)=ui.allocate_exact_size(egui::vec2(13.0,13.0),egui::Sense::hover());
@@ -956,7 +962,9 @@ fn metric(ui: &mut egui::Ui,label:&str,value:Option<String>,detail:Option<String
 
 impl eframe::App for ImageXar {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.updating{ctx.send_viewport_cmd(egui::ViewportCommand::Close);return;}
         self.poll(ctx);
+        self.updater.poll(ctx,self.prefs.auto_update);
         let closing=ctx.input(|i|i.viewport().close_requested());
         if closing && !self.busy() && (self.conversion_preferences_changed() || self.preferences_unsaved) {
             self.save_preferences();
@@ -983,11 +991,8 @@ impl eframe::App for ImageXar {
         }
         if let Some(banner)=&self.banner {
             let l=self.language;
-            if let Some(de)=chrome::show(ctx,banner,"ImageXar",env!("CARGO_PKG_VERSION"),
-                l.t("Bildverarbeitung · Konvertieren · Anpassen · Optimieren","Image processing · Convert · Resize · Optimize"),l==Language::German) {
-                self.language=if de {Language::German}else{Language::English};
-                self.save_preferences();
-            }
+            chrome::show(ctx,banner,"ImageXar",env!("CARGO_PKG_VERSION"),
+                l.t("Bildverarbeitung · Konvertieren · Anpassen · Optimieren","Image processing · Convert · Resize · Optimize"),l==Language::German);
         }
         egui::TopBottomPanel::bottom("footer").frame(theme::footer()).show(ctx, |ui| self.footer(ui, ctx));
         egui::SidePanel::left("library").default_width(285.0).min_width(230.0).max_width(350.0)
@@ -1013,6 +1018,38 @@ impl eframe::App for ImageXar {
             });
             if !open || confirm {self.confirm_move=false;}
             if confirm {self.start_batch(ctx);}
+        }
+        if self.system_settings{
+            let l=self.language;let en=l==Language::English;
+            let mut open=self.system_settings;let mut close=false;let mut reset=false;let mut install=false;
+            let old_language=self.language;let old_auto=self.prefs.auto_update;
+            crate::updater::settings_window(ctx,&mut open,l.t("ImageXar · Programmeinstellungen","ImageXar · Settings"),|ui|{
+                theme::heading(ui,l.t("Programmeinstellungen","Program settings"));ui.separator();
+                ui.label(RichText::new(l.t("Allgemein","General")).strong().color(theme::CYAN));
+                egui::ComboBox::from_id_salt("settings-language").selected_text(if self.language==Language::German{"Deutsch"}else{"English"}).show_ui(ui,|ui|{
+                    ui.selectable_value(&mut self.language,Language::German,"Deutsch");
+                    ui.selectable_value(&mut self.language,Language::English,"English");
+                });
+                ui.separator();
+                let can_install=!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset;
+                install=self.updater.ui(ui,en,&mut self.prefs.auto_update,can_install);
+                ui.separator();
+                ui.label(RichText::new(l.t("Wartung","Maintenance")).strong().color(theme::CYAN));
+                reset=ui.add_enabled(can_install,egui::Button::new(l.t("Lokale Einstellungen entfernen","Remove local settings"))).clicked();
+                ui.separator();ui.label(RichText::new("by RendoXar").small().color(theme::MUTED));
+                close=ui.button(l.t("Schließen","Close")).clicked();
+            });
+            self.system_settings=open&&!close&&!reset;
+            if old_language!=self.language||old_auto!=self.prefs.auto_update{self.save_preferences();}
+            if reset{self.confirm_reset=true;}
+            if install && !self.busy(){
+                self.save_preferences();
+                if self.preferences_unsaved{self.updater.error("Settings could not be saved");}
+                else{match self.updater.install(){
+                    Ok(())=>{self.updating=true;self.system_settings=false;ctx.send_viewport_cmd(egui::ViewportCommand::Close);return;}
+                    Err(e)=>self.updater.error(e),
+                }}
+            }
         }
         if self.confirm_reset && !self.busy(){
             let l=self.language;let mut open=true;let mut reset=false;
@@ -1071,5 +1108,6 @@ impl eframe::App for ImageXar {
             if !open {self.zoom=None;}
         }
         chrome::resize_edges(ctx);
+        crate::updater::acknowledge_start();
     }
 }
