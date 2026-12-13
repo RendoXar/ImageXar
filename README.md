@@ -57,6 +57,6 @@ The application uses egui/eframe, image, rfd, libwebp through a Rust binding and
 
 ## Status
 
-**0.4.0 — release candidate.** Version 0.3.0 passed all seven tests in the Windows build without compiler warnings. Manual cropping, language dropdown and clean-storage migration require the new build and local acceptance before publication.
+**0.4.1 — release candidate.** Version 0.3.0 passed all seven tests in the Windows build without compiler warnings. Version 0.4.0 passed nine tests without warnings. Version 0.4.1 fixes automatic preview refresh after output settings change and reduces the options scrollbar. The new build and final local acceptance are pending.
 
 GPL-3.0-only · [License](LICENSE) · by RendoXar

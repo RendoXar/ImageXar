@@ -32,6 +32,6 @@ cargo build --release
 
 Kein Electron, Node.js, Cloud-Dienst oder Telemetrie.
 
-**0.4.0 — Release-Kandidat.** Der Windows-Build 0.3.0 war mit sieben bestandenen Tests warnungsfrei. Neuer Build und praktische Abnahme von Zuschnitt, Sprachmenü und Speichermigration stehen noch aus.
+**0.4.1 — Release-Kandidat.** Der Windows-Build 0.3.0 war mit sieben bestandenen Tests warnungsfrei. Version 0.4.0 bestand neun Tests ohne Warnungen. Version 0.4.1 korrigiert die automatische Vorschau nach Einstellungsänderungen und den Scrollbalken der Ausgabe. Neuer Build und abschließende Abnahme stehen aus.
 
 [English README](README.md) · [Lizenz](LICENSE) · by RendoXar

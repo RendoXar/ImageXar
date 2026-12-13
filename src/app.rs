@@ -13,6 +13,7 @@ use std::{
         Arc,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const MAX_FILES: usize = 1000;
@@ -79,6 +80,7 @@ pub struct ImageXar {
     thumb_receiver: Option<ThumbReceiver>,
     thumb_next: Option<PathBuf>,
     preview_requested: bool,
+    preview_due: Option<Instant>,
     zoom: Option<bool>,
     prefs: Preferences,
     move_original: bool,
@@ -104,7 +106,7 @@ impl Default for ImageXar {
             preview: None, receiver: None, cancel: Arc::new(AtomicBool::new(false)),
             progress: (0, 0), status, status_error, results: Vec::new(),
             banner: None, thumbs: HashMap::new(), thumb_receiver: None, thumb_next: None,
-            preview_requested: false, zoom: None,
+            preview_requested: false, preview_due: None, zoom: None,
             prefs, move_original: false, preset_name: String::new(), edit_preset: None,
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
@@ -177,6 +179,7 @@ impl ImageXar {
             self.selected = Some(0);
             self.preview = None;
             self.preview_requested = true;
+            self.preview_due = None;
         }
         let l = self.language;
         self.set_status(format!("{count} {}", l.t("Bilder hinzugefügt", "images added")), false);
@@ -190,6 +193,7 @@ impl ImageXar {
             self.selected = if self.files.is_empty() { None } else { Some(i.min(self.files.len()-1)) };
             self.preview = None;
             self.preview_requested = self.selected.is_some();
+            self.preview_due = None;
             self.zoom = None;
         }
     }
@@ -218,6 +222,26 @@ impl ImageXar {
         } else { false }
     }
 
+    // Coalesce rapid settings edits instead of encoding each intermediate value.
+    fn queue_preview(&mut self) {
+        self.zoom = None;
+        self.crop_dirty = true;
+        self.preview_requested = self.selected.is_some();
+        self.preview_due = self.preview_requested.then(|| Instant::now()+Duration::from_millis(220));
+    }
+
+    fn preview_error(&self, error: &str) -> String {
+        match error {
+            "Manual crop would require upscaling. Reduce target dimensions or allow upscaling." =>
+                self.language.t("Der Ausschnitt ist kleiner als die Zielgröße. Zielabmessungen verkleinern oder Hochskalierung erlauben.",error).to_owned(),
+            "Exact crop would require upscaling. Choose Fit, Pad or allow upscaling." =>
+                self.language.t("Der Zuschnitt erfordert Hochskalierung. Einpassen, Auffüllen oder Hochskalierung wählen.",error).to_owned(),
+            "Image dimensions exceed the supported limits (12,000 px / 80 MP)." =>
+                self.language.t("Die Bildabmessungen überschreiten das Limit (12.000 px / 80 MP).",error).to_owned(),
+            _ => error.to_owned(),
+        }
+    }
+
     fn start_preview(&mut self, ctx: &egui::Context) {
         if self.busy() { return; }
         let Some(path) = self.selected.and_then(|i| self.files.get(i)).cloned() else { return };
@@ -226,6 +250,7 @@ impl ImageXar {
         let (tx, rx) = mpsc::channel();
         self.receiver = Some(rx);
         self.preview_requested = false;
+        self.preview_due = None;
         self.zoom = None;
         self.crop_dirty=true;
         self.progress = (0, 0);
@@ -262,6 +287,7 @@ impl ImageXar {
         let cancel = self.cancel.clone();
         self.receiver = Some(rx);
         self.results.clear();
+        self.preview_requested=false;self.preview_due=None;
         self.progress = (0, paths.len());
         self.set_status(self.language.t("Konvertierung läuft …", "Converting …"), false);
         let ctx = ctx.clone();
@@ -309,7 +335,7 @@ impl ImageXar {
                                     self.set_status(self.language.t("Vorschau bereit","Preview ready"),false);
                                     (Some(ctx.load_texture("output",image,egui::TextureOptions::LINEAR)),dims,bytes)
                                 }
-                                Err(e)=>{self.set_status(e.to_string(),true);(None,(0,0),0)}
+                                Err(e)=>{let message=self.preview_error(&e.to_string());self.set_status(message,true);(None,(0,0),0)}
                             };
                             self.preview = Some(Preview {
                                 original: ctx.load_texture("original", p.original, egui::TextureOptions::LINEAR),
@@ -318,7 +344,7 @@ impl ImageXar {
                             });
                             self.crop_dirty=false;
                         }
-                        Err(e) => { self.preview=None; self.crop_dirty=false; self.set_status(e.to_string(), true); }
+                        Err(e) => { self.preview=None; self.crop_dirty=false; let message=self.preview_error(&e.to_string());self.set_status(message,true); }
                     }
                 }
                 Ok(Event::Progress { done, total, name, error, moved }) => {
@@ -337,6 +363,7 @@ impl ImageXar {
                     let state = if cancelled { l.t("Abgebrochen", "Cancelled") } else { l.t("Abgeschlossen", "Finished") };
                     self.set_status(format!("{state}: {successful} {}, {failed} {}",
                         l.t("exportiert", "exported"), l.t("Fehler", "errors")), failed > 0);
+                    if self.selected.is_some() && (self.preview.is_none() || self.crop_dirty) {self.queue_preview();}
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -419,7 +446,7 @@ impl ImageXar {
                 }
                 if ui.add_enabled(!self.files.is_empty(), egui::Button::new(l.t("Leeren", "Clear"))).clicked() {
                     self.files.clear(); self.thumbs.clear(); self.crops.clear(); self.crop_dirty=false; self.selected = None; self.preview = None;
-                    self.preview_requested = false; self.zoom = None;
+                    self.preview_requested = false; self.preview_due=None; self.zoom = None;
                 }
             });
             egui::ScrollArea::vertical().id_salt("files").auto_shrink([false, false])
@@ -455,7 +482,7 @@ impl ImageXar {
                         text_p.text(egui::pos2(text_rect.left(),r.top()+41.0),egui::Align2::LEFT_CENTER,info,
                             egui::FontId::proportional(11.0),theme::MUTED);
                         if hit.clicked() && !selected {
-                            self.selected=Some(i); self.preview=None; self.preview_requested=true; self.zoom=None;
+                            self.selected=Some(i); self.preview=None; self.preview_requested=true; self.preview_due=None; self.zoom=None;
                         }
                     }
                 });
@@ -465,6 +492,17 @@ impl ImageXar {
     fn options(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
         let old = self.settings.clone();
+        // A quiet overlay keeps the full content width and remains draggable.
+        let scroll = &mut ui.spacing_mut().scroll;
+        *scroll = egui::style::ScrollStyle::floating();
+        scroll.bar_width=5.0;
+        scroll.floating_width=1.5;
+        scroll.bar_inner_margin=2.0;
+        scroll.foreground_color=false;
+        scroll.active_background_opacity=0.0;
+        scroll.active_handle_opacity=0.20;
+        scroll.interact_background_opacity=0.0;
+        scroll.interact_handle_opacity=0.65;
         theme::section(ui, "sliders", l.t("Ausgabe", "Output"));
         ui.separator();
         egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
@@ -556,15 +594,13 @@ impl ImageXar {
                 });
             });
         });
-        if old != self.settings {
-            self.zoom=None;self.crop_dirty=true;
-            if self.settings.resize==Resize::Manual && self.selected.is_some() && self.preview.is_none(){self.preview_requested=true;}
-        }
+        if old != self.settings { self.queue_preview(); }
     }
 
     fn preset_window(&mut self, ctx:&egui::Context) {
         if !self.preset_dialog {return;}
         let l=self.language;
+        let previous_settings=self.settings.clone();
         let mut open=true;
         let mut save=false;
         let mut delete=false;
@@ -614,6 +650,7 @@ impl ImageXar {
             if let Some(i)=self.edit_preset.take(){self.prefs.presets.remove(i);self.preset_name.clear();self.save_preferences();}
         }
         self.preset_dialog=open;
+        if previous_settings != self.settings {self.queue_preview();}
     }
 
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -653,15 +690,12 @@ impl ImageXar {
                 if self.selected.is_some() { l.t("Vorschau erstellen", "Generate preview") } else { l.t("Bild auswählen", "Select an image") }) { zoom=Some(false); }
             let output=p.filter(|_|!self.crop_dirty).and_then(|p|p.output.as_ref().map(|t|(t,p.output_size)));
             if image_panel(&mut cols[1], &format!("{} ({format})",l.t("Ausgabe","Output")),
-                output, height, l.t("Vorschau aktualisieren", "Refresh preview")) { zoom=Some(true); }
+                output, height, if self.selected.is_none(){l.t("Bild auswählen","Select an image")}else if self.busy()&&self.progress.1==0 {l.t("Vorschau wird erstellt …","Generating preview …")}else if self.preview_requested {l.t("Vorschau wird aktualisiert …","Updating preview …")}else{l.t("Vorschau aktualisieren","Refresh preview")}) { zoom=Some(true); }
         });
         if manual && crop!=previous {
             if let Some(path)=selected{self.crops.insert(path,crop);}
-            self.crop_dirty=true;self.zoom=None;
+            self.queue_preview();
         }
-        // Re-encode after the pointer is released, not on every drag frame.
-        if manual && self.crop_dirty && can_edit && self.preview.is_some()
-            && ctx.input(|i|i.pointer.any_released()) {self.preview_requested=true;}
         if zoom.is_some() { self.zoom=zoom; }
         ui.add_space(6.0);
         ui.columns(3, |cols| {
@@ -841,7 +875,7 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
                 .on_hover_text(l.t("Ausschnitt vergrößern oder verkleinern","Resize crop area")).changed(){
                 crop.scale=size;
             }
-            if ui.button(l.t("Reset","Reset")).clicked(){*crop=CropSelection::default();}
+            if ui.button(l.t("Zurücksetzen","Reset")).clicked(){*crop=CropSelection::default();}
         });
     });
     if let Ok((_,_,w,h))=processing::crop_bounds(source.0,source.1,settings,*crop){
@@ -936,7 +970,16 @@ impl eframe::App for ImageXar {
             }
             if !open{self.confirm_reset=false;}
         }
-        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move && !self.confirm_reset { self.start_preview(ctx); }
+        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move && !self.confirm_reset {
+            if self.selected.is_none(){
+                self.preview_requested=false;
+                self.preview_due=None;
+            }else if !ctx.input(|i|i.pointer.any_down()){
+                let delay=self.preview_due.map(|due|due.saturating_duration_since(Instant::now())).unwrap_or_default();
+                if delay.is_zero(){self.start_preview(ctx);}
+                else{ctx.request_repaint_after(delay);}
+            }
+        }
         self.start_thumbnail(ctx);
         if let (Some(output),Some(preview))=(self.zoom,self.preview.as_ref()) {
             let mut open=true;

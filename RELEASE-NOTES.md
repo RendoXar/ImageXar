@@ -1,6 +1,8 @@
-# ImageXar 0.4.0
+# ImageXar 0.4.1
 
 Public release candidate of the Xar utility family.
+
+0.4.1 fixes automatic preview refresh after changes to output settings, uses a subtle overlay scrollbar in the output panel and translates common crop validation messages.
 
 - Rust desktop image converter with the Xar Design Master.
 - PNG, JPEG and WebP export, resizing, crop, pad and original size.
