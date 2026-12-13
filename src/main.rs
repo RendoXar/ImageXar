@@ -1,11 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod chrome;
 mod theme;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_decorations(false)
             .with_icon(theme::window_icon())
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1050.0, 650.0]),
