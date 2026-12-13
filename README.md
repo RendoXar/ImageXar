@@ -6,9 +6,13 @@
 
 Windows x64 · Rust · GPL-3.0-only
 
-[Downloads](https://github.com/RendoXar/ImageXar/releases/latest) · [Source](https://github.com/RendoXar/ImageXar) · [Report an issue](https://github.com/RendoXar/ImageXar/issues) · [Deutsch](README.de.md)
+[Downloads](https://github.com/RendoXar/ImageXar/releases/latest) · [Source](https://github.com/RendoXar/ImageXar) · [Report an issue](https://github.com/RendoXar/ImageXar/issues) · [Xar family](https://github.com/RendoXar#xar-utility-family)
+
+[English](README.md) · [Deutsch](README.de.md)
 
 </div>
+
+---
 
 ## Overview
 
@@ -40,10 +44,10 @@ The prebuilt executable requires neither Rust nor an installer. It is not digita
 To calculate the checksum in PowerShell:
 
 ```powershell
-Get-FileHash .\ImageXar-v0.4.4-Windows-x64.zip -Algorithm SHA256
+Get-FileHash -LiteralPath '.\YOUR-DOWNLOADED-FILE.zip' -Algorithm SHA256
 ```
 
-Replace the filename with that of your downloaded release.
+Replace `YOUR-DOWNLOADED-FILE.zip` with the actual name of the downloaded ZIP.
 
 ## Original protection
 
@@ -71,7 +75,7 @@ Open **Settings** in the footer to check for published releases. Optional startu
 
 Settings are stored in `%APPDATA%\RendoXar\ImageXar\settings.json`. This includes presets, selected directories, conversion options, language and the relocation switch. Preview textures and crop selections stay in memory.
 
-No telemetry or accounts. Optional update checks contact GitHub; no image files are uploaded. No persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](docs/XAR-CLEAN-STORAGE.md).
+No telemetry or accounts. Optional update checks contact GitHub; no image files are uploaded. No persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](https://github.com/RendoXar/ImageXar/blob/main/docs/XAR-CLEAN-STORAGE.md).
 
 ## Build from source
 
@@ -90,4 +94,14 @@ Built with Rust, egui/eframe, image, libwebp, rfd and serde. Release history and
 
 ImageXar is free and open-source software under the [GNU General Public License v3.0 only](LICENSE).
 
-Part of the Xar utility family · **by RendoXar**
+---
+
+<div align="center">
+
+**Xar utility family · by RendoXar**
+
+Standalone. Local. Focused on what matters.
+
+[RENDOXAR HQ](https://rendoxar.de/) · [GitHub](https://github.com/RendoXar)
+
+</div>
