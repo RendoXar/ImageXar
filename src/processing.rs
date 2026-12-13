@@ -54,7 +54,7 @@ impl Default for Settings {
     }
 }
 
-fn dimensions_ok(w: u32, h: u32) -> Result<()> {
+pub fn dimensions_ok(w: u32, h: u32) -> Result<()> {
     if w == 0 || h == 0 || w > MAX_EDGE || h > MAX_EDGE
         || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err("Image dimensions exceed the supported limits (12,000 px / 80 MP).".into());
@@ -152,16 +152,13 @@ pub fn encode(image: &DynamicImage, s: &Settings) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Reserve a new filename atomically. Existing files are never replaced.
-/// A partial output is removed if writing fails.
-pub fn write_new(source: &Path, directory: &Path, extension: &str, bytes: &[u8]) -> Result<PathBuf> {
-    if !["webp", "jpg", "png"].contains(&extension) {
-        return Err("Unsupported output extension.".into());
-    }
-    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+/// Reserve a new filename atomically without replacing an existing file.
+fn write_unique(source: &Path, directory: &Path, extension: &std::ffi::OsStr, bytes: &[u8]) -> Result<PathBuf> {
+    let stem = source.file_stem().unwrap_or_else(|| std::ffi::OsStr::new("image"));
     for index in 0..10_000 {
-        let name = if index == 0 { format!("{stem}.{extension}") }
-            else { format!("{stem}-{index}.{extension}") };
+        let mut name = stem.to_os_string();
+        if index != 0 { name.push(format!("-{index}")); }
+        if !extension.is_empty() { name.push("."); name.push(extension); }
         let path = directory.join(name);
         let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(f) => f,
@@ -179,11 +176,91 @@ pub fn write_new(source: &Path, directory: &Path, extension: &str, bytes: &[u8])
     Err("No free output filename found.".into())
 }
 
+pub fn write_new(source: &Path, directory: &Path, extension: &str, bytes: &[u8]) -> Result<PathBuf> {
+    if !["webp", "jpg", "png"].contains(&extension) {
+        return Err("Unsupported output extension.".into());
+    }
+    write_unique(source, directory, std::ffi::OsStr::new(extension), bytes)
+}
+
 pub fn convert(path: &Path, output: &Path, s: &Settings) -> Result<PathBuf> {
     let (source, _) = load(path)?;
     let image = transform(&source, s)?;
     let bytes = encode(&image, s)?;
     write_new(path, output, s.format.extension(), &bytes)
+}
+
+/// Keep the successful export even if original relocation fails.
+pub struct Export {
+    pub output: PathBuf,
+    pub original: Option<PathBuf>,
+    pub move_error: Option<String>,
+}
+
+/// When relocation is enabled, verify both files byte-for-byte before removing
+/// the source. Never overwrite another original, including across drives.
+pub fn export(path: &Path, output: &Path, archive: Option<&Path>, s: &Settings) -> Result<Export> {
+    let Some(archive) = archive else {
+        return Ok(Export { output: convert(path, output, s)?, original: None, move_error: None });
+    };
+    let output = output.canonicalize()?;
+    let archive = archive.canonicalize()?;
+    let source_dir = path.parent().ok_or("Source has no parent directory")?.canonicalize()?;
+    if archive == output || archive == source_dir {
+        return Err("Original destination must differ from the output and source folders.".into());
+    }
+    if !archive.is_dir() || !output.is_dir() {
+        return Err("Both destinations must be existing directories.".into());
+    }
+    if fs::metadata(path)?.len() > MAX_BYTES {
+        return Err("Source exceeds the 64 MiB limit.".into());
+    }
+    // On Windows block other writers and renames while exporting and verifying.
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
+    let mut source_file = options.open(path)?;
+    use std::io::Read;
+    let mut original = Vec::new();
+    (&mut source_file).take(MAX_BYTES + 1).read_to_end(&mut original)?;
+    if original.len() as u64 > MAX_BYTES { return Err("Source exceeds the 64 MiB limit.".into()); }
+    let (source, _) = load(path)?;
+    let transformed = transform(&source, s)?;
+    let bytes = encode(&transformed, s)?;
+    let dest = write_new(path, &output, s.format.extension(), &bytes)?;
+    let mut result = Export { output: dest, original: None, move_error: None };
+    let relocated = (|| -> Result<PathBuf> {
+        if fs::read(&result.output)? != bytes {
+            return Err("Export verification failed. Original retained.".into());
+        }
+        let decoded = image::load_from_memory(&bytes)?;
+        if (decoded.width(), decoded.height()) != (transformed.width(), transformed.height()) {
+            return Err("Export dimensions did not verify. Original retained.".into());
+        }
+        if fs::read(path)? != original {
+            return Err("Source changed during export. Original retained.".into());
+        }
+        let dest = write_unique(path, &archive, path.extension().unwrap_or_default(), &original)?;
+        if fs::read(&dest)? != original {
+            return Err("Original copy did not verify. Source retained.".into());
+        }
+        // Release the Windows read handle before deleting. Recheck the source.
+        drop(source_file);
+        if fs::read(path)? != original {
+            return Err("Source changed after copying. Both files retained.".into());
+        }
+        fs::remove_file(path)?;
+        Ok(dest)
+    })();
+    match relocated {
+        Ok(dest) => result.original = Some(dest),
+        Err(error) => result.move_error = Some(error.to_string()),
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -221,6 +298,41 @@ mod tests {
             let out = image::load_from_memory(&encode(&src, &s).unwrap()).unwrap();
             assert_eq!((out.width(), out.height()), (32, 24));
         }
+    }
+
+    #[test]
+    fn move_preserves_original_and_handles_collisions() {
+        let root = std::env::temp_dir().join(format!("imagexar-move-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let input=root.join("input"); let output=root.join("output"); let archive=root.join("archive");
+        for dir in [&input,&output,&archive] {fs::create_dir_all(dir).unwrap();}
+        let path=input.join("original.png");
+        let s=Settings { format:Format::Png, resize:Resize::Original, ..Default::default() };
+        let bytes=encode(&DynamicImage::new_rgba8(16,16),&s).unwrap();
+        fs::write(&path,&bytes).unwrap();
+        fs::write(archive.join("original.png"),b"existing").unwrap();
+        let exported=export(&path,&output,Some(&archive),&s).unwrap();
+        assert!(exported.move_error.is_none());
+        assert!(!path.exists());
+        assert_eq!(fs::read(exported.original.unwrap()).unwrap(),bytes);
+        assert_eq!(fs::read(archive.join("original.png")).unwrap(),b"existing");
+        assert!(exported.output.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_export_retains_source() {
+        let root=std::env::temp_dir().join(format!("imagexar-failed-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let path=root.join("bad.png");
+        fs::write(&path,b"not an image").unwrap();
+        let archive=root.join("archive");fs::create_dir(&archive).unwrap();
+        let output=root.join("output");fs::create_dir(&output).unwrap();
+        assert!(export(&path,&output,Some(&archive),&Settings::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(),b"not an image");
+        assert_eq!(fs::read_dir(&archive).unwrap().count(),0);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
