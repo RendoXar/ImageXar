@@ -57,6 +57,15 @@ pub fn panel() -> egui::Frame {
         .stroke(Stroke::new(1.0, BORDER))
 }
 
+pub fn header() -> egui::Frame {
+    panel().inner_margin(egui::Margin::symmetric(12, 5))
+}
+
+/// A lightly rounded surface for previews and metric cards.
+pub fn card() -> egui::Frame {
+    panel().inner_margin(0).corner_radius(CornerRadius::same(5))
+}
+
 pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(WINDOW).strong())
         .fill(TEXT).min_size(egui::vec2(132.0, 32.0))
@@ -64,7 +73,7 @@ pub fn primary(text: &str) -> egui::Button<'_> {
 
 /// Compact, high-contrast section headings shared by all Xar tools.
 pub fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).heading().color(TITLE));
+    ui.label(egui::RichText::new(text).heading().strong().color(TITLE));
 }
 
 /// The same monochrome X mark in the title bar and task switcher.

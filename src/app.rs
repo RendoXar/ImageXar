@@ -250,7 +250,8 @@ impl ImageXar {
     fn library(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
         theme::heading(ui, l.t("Dateien", "Files"));
-        ui.label(RichText::new(format!("{} / {MAX_FILES}", self.files.len())).color(theme::MUTED));
+        ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
+            .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.separator();
         ui.add_enabled_ui(!self.busy(), |ui| {
             let drop = egui::Button::new(RichText::new(l.t("+  Bilder hier ablegen\noder auswählen", "+  Drop images here\nor browse")).size(14.0))
@@ -335,7 +336,11 @@ impl ImageXar {
                 }
                 if self.settings.format == Format::Jpeg || (self.settings.format == Format::WebP && !self.settings.lossless) {
                     ui.label(l.t("Qualität", "Quality"));
-                    ui.add(egui::Slider::new(&mut self.settings.quality, 1..=100).suffix(" %"));
+                    ui.scope(|ui| {
+                        let width = (ui.available_width() - 70.0).max(64.0);
+                        ui.spacing_mut().slider_width = width;
+                        ui.add(egui::Slider::new(&mut self.settings.quality, 1..=100).suffix(" %"));
+                    });
                 }
                 if self.settings.format == Format::Jpeg || self.settings.resize == Resize::Pad {
                     ui.horizontal(|ui| {
@@ -367,7 +372,9 @@ impl ImageXar {
             theme::heading(ui, l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(self.selected.is_some() && !self.busy(),
-                    egui::Button::new(l.t("Vorschau aktualisieren", "Refresh preview"))).clicked() {
+                    egui::Button::new(if self.preview.is_some() {
+                        l.t("Vorschau aktualisieren", "Refresh preview")
+                    } else { l.t("Vorschau erstellen", "Generate preview") })).clicked() {
                     self.start_preview(ctx);
                 }
             });
@@ -377,7 +384,7 @@ impl ImageXar {
         ui.columns(2, |cols| {
             let p = self.preview.as_ref();
             image_panel(&mut cols[0], l.t("Original", "Original"),
-                p.map(|p| (&p.original, p.original_size)), height, l.t("Bild auswählen", "Select an image"));
+                p.map(|p| (&p.original, p.original_size)), height, if self.selected.is_some() { l.t("Vorschau erstellen", "Generate preview") } else { l.t("Bild auswählen", "Select an image") });
             image_panel(&mut cols[1], l.t("Ausgabe", "Output"),
                 p.map(|p| (&p.output, p.output_size)), height, l.t("Vorschau erstellen", "Generate preview"));
         });
@@ -440,7 +447,7 @@ fn resize_label(l: Language, mode: Resize) -> &'static str {
 fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u32, u32))>, height: f32, placeholder: &str) {
     ui.label(RichText::new(title).strong());
     let width = ui.available_width();
-    egui::Frame::default().fill(theme::FIELD).stroke(egui::Stroke::new(1.0, theme::BORDER))
+    theme::card().fill(theme::FIELD)
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(egui::vec2((width - 2.0).max(1.0), height),
                 egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
@@ -459,7 +466,7 @@ fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u3
 }
 
 fn metric(ui: &mut egui::Ui, label: &str, value: Option<String>, color: egui::Color32) {
-    egui::Frame::default().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(8).show(ui, |ui| {
+    theme::card().inner_margin(8).show(ui, |ui| {
         ui.set_min_width((ui.available_width() - 2.0).max(0.0));
         ui.label(RichText::new(label).small().color(theme::MUTED));
         ui.label(RichText::new(value.unwrap_or_else(|| "—".into())).size(18.0).color(color).strong());
@@ -480,7 +487,7 @@ impl eframe::App for ImageXar {
                 self.add_files(paths);
             }
         }
-        egui::TopBottomPanel::top("header").frame(theme::panel()).show(ctx, |ui| {
+        egui::TopBottomPanel::top("header").frame(theme::header()).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("ImageXar").size(18.0).color(theme::TITLE));
                 ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().color(theme::MUTED));
