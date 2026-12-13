@@ -71,8 +71,9 @@ impl Preferences {
         Ok(prefs)
     }
     pub fn load() -> Result<Self> {
-        let path=Self::path()?;
-        let legacy=Self::legacy_path()?;
+        Self::load_from(Self::path()?,Self::legacy_path()?)
+    }
+    fn load_from(path:PathBuf,legacy:PathBuf)->Result<Self>{
         if let Some(dir)=path.parent(){clean_stale(dir)?;}
         if let Some(dir)=legacy.parent(){clean_stale(dir)?;}
         match fs::read(&path) {
@@ -82,7 +83,7 @@ impl Preferences {
                     Ok(bytes)=>{
                         let prefs=Self::parse(&bytes)?;
                         // Verify the new settings before deleting the old file.
-                        prefs.save()?;
+                        prefs.save_to(&path)?;
                         let saved=fs::read(&path)?;
                         if saved==serde_json::to_vec_pretty(&prefs)? && fs::read(&legacy)?==bytes {
                             remove_file_if_present(&legacy)?;
@@ -98,7 +99,9 @@ impl Preferences {
         }
     }
     pub fn save(&self) -> Result<()> {
-        let path=Self::path()?;
+        self.save_to(&Self::path()?)
+    }
+    fn save_to(&self,path:&std::path::Path)->Result<()> {
         let dir=path.parent().ok_or("No configuration folder")?;
         fs::create_dir_all(dir)?;
         clean_stale(dir)?;
@@ -110,7 +113,7 @@ impl Preferences {
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&tmp,&path)
+            fs::rename(&tmp,path)
         })();
         if let Err(e)=result {let _=fs::remove_file(&tmp);return Err(e.into());}
         Ok(())
@@ -136,6 +139,24 @@ pub fn validate(p: &Preset) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migration_preserves_presets_and_does_not_remove_other_files(){
+        let root=std::env::temp_dir().join(format!("imagexar-migration-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let legacy=root.join("ImageXar").join("settings.json");
+        let target=root.join("RendoXar").join("ImageXar").join("settings.json");
+        let other=legacy.with_file_name("other.txt");
+        let prefs=Preferences{presets:vec![Preset{name:"Cover".into(),width:800,height:1200}],..Default::default()};
+        prefs.save_to(&legacy).unwrap();
+        fs::write(&other,b"keep").unwrap();
+        let migrated=Preferences::load_from(target.clone(),legacy.clone()).unwrap();
+        assert_eq!(migrated.presets[0].name,"Cover");
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(&other).unwrap(),b"keep");
+        assert!(target.is_file());
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn preset_roundtrip_and_validation() {
         let p=Preset{name:"Wallpaper".into(),width:3440,height:1440};

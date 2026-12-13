@@ -476,13 +476,15 @@ impl ImageXar {
                         for (label, w, h) in [("HD", 1280, 720), ("Full HD", 1920, 1080), ("QHD", 2560, 1440),
                             ("Ultrawide", 3440, 1440), ("4K", 3840, 2160), ("Square", 1080, 1080)] {
                             if ui.selectable_label(false, label).clicked() {
-                                self.settings.width = w; self.settings.height = h; self.settings.resize = Resize::Fit;
+                                self.settings.width = w; self.settings.height = h;
+                                if self.settings.resize!=Resize::Manual {self.settings.resize=Resize::Fit;}
                             }
                         }
                         if !self.prefs.presets.is_empty() {ui.separator();}
                         for p in &self.prefs.presets {
                             if ui.selectable_label(false,format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
-                                self.settings.width=p.width;self.settings.height=p.height;self.settings.resize=Resize::Fit;
+                                self.settings.width=p.width;self.settings.height=p.height;
+                                if self.settings.resize!=Resize::Manual {self.settings.resize=Resize::Fit;}
                             }
                         }
                     });
@@ -787,14 +789,22 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
         let move_hit=ui.interact(selection,ui.id().with("crop-move"),Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
         let delta=ui.input(|i|i.pointer.delta());
         let mut resizing=false;
-        for (index,corner,sign) in [(0,selection.left_top(),-1.0_f32),(1,selection.right_bottom(),1.0_f32)] {
+        let minimum=processing::crop_min_scale(source.0,source.1,settings);
+        for (index,corner,sx,sy,cursor) in [
+            (0,selection.left_top(),-1.0_f32,-1.0_f32,egui::CursorIcon::ResizeNwSe),
+            (1,selection.right_bottom(),1.0,1.0,egui::CursorIcon::ResizeNwSe),
+            (2,selection.right_top(),1.0,-1.0,egui::CursorIcon::ResizeNeSw),
+            (3,selection.left_bottom(),-1.0,1.0,egui::CursorIcon::ResizeNeSw),
+        ] {
             let handle=Rect::from_center_size(corner,vec2(16.0,16.0));
             let hit=ui.interact(handle,ui.id().with(("crop-corner",index)),Sense::drag())
-                .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+                .on_hover_cursor(cursor);
             if enabled && hit.dragged() {
                 resizing=true;
-                let normalized=(delta.x/selection.width().max(1.0)+delta.y/selection.height().max(1.0))*sign;
-                crop.scale=(crop.scale*(1.0+normalized)).clamp(0.01,1.0);
+                let normalized=delta.x*sx/selection.width().max(1.0)+delta.y*sy/selection.height().max(1.0);
+                crop.x=((selection.center().x-image.left())/image.width()).clamp(0.0,1.0);
+                crop.y=((selection.center().y-image.top())/image.height()).clamp(0.0,1.0);
+                crop.scale=(crop.scale.clamp(minimum,1.0)*(1.0+normalized)).clamp(minimum,1.0);
             }
         }
         if enabled && !resizing && move_hit.dragged(){
@@ -817,7 +827,7 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
             p.line_segment([pos2(x,selection.top()),pos2(x,selection.bottom())],stroke);
             p.line_segment([pos2(selection.left(),y),pos2(selection.right(),y)],stroke);
         }
-        for corner in [selection.left_top(),selection.right_bottom()] {
+        for corner in [selection.left_top(),selection.right_bottom(),selection.right_top(),selection.left_bottom()] {
             p.rect_filled(Rect::from_center_size(corner,vec2(9.0,9.0)),1,theme::CYAN);
         }
     }
@@ -825,8 +835,12 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
         ui.horizontal(|ui|{
             ui.spacing_mut().slider_width=(ui.available_width()-100.0).max(40.0);
             ui.spacing_mut().interact_size.y=18.0;
-            ui.add(egui::Slider::new(&mut crop.scale,0.01..=1.0).show_value(false).trailing_fill(true))
-                .on_hover_text(l.t("Ausschnitt vergrößern oder verkleinern","Resize crop area"));
+            let minimum=processing::crop_min_scale(source.0,source.1,settings);
+            let mut size=crop.scale.clamp(minimum,1.0);
+            if ui.add_enabled(minimum<1.0,egui::Slider::new(&mut size,minimum..=1.0).show_value(false).trailing_fill(true))
+                .on_hover_text(l.t("Ausschnitt vergrößern oder verkleinern","Resize crop area")).changed(){
+                crop.scale=size;
+            }
             if ui.button(l.t("Reset","Reset")).clicked(){*crop=CropSelection::default();}
         });
     });
@@ -851,6 +865,10 @@ fn metric(ui: &mut egui::Ui,label:&str,value:Option<String>,detail:Option<String
 impl eframe::App for ImageXar {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if self.busy() && ctx.input(|i|i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.set_status(self.language.t("Bitte Verarbeitung beenden oder abbrechen, bevor du das Fenster schließt.","Finish or cancel processing before closing the window."),false);
+        }
         self.poll_thumbnail(ctx);
         if self.banner.is_none() { self.banner=Some(chrome::banner(ctx)); }
         if !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset {

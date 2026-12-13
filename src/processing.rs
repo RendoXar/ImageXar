@@ -99,15 +99,20 @@ impl Default for CropSelection {
     fn default() -> Self { Self { x: 0.5, y: 0.5, scale: 1.0 } }
 }
 
+pub fn crop_min_scale(w:u32,h:u32,s:&Settings)->f32{
+    if s.upscale {return 0.01;}
+    if w==0 || h==0 || s.width==0 || s.height==0 {return 1.0;}
+    (f64::from(s.width)/f64::from(w)).max(f64::from(s.height)/f64::from(h))
+        .clamp(0.01,1.0) as f32
+}
+
 pub fn crop_bounds(w:u32,h:u32,s:&Settings,crop:CropSelection)->Result<(u32,u32,u32,u32)> {
     dimensions_ok(w,h)?;
     dimensions_ok(s.width,s.height)?;
     let ratio=f64::from(s.width)/f64::from(s.height);
     let max_w=f64::from(w).min(f64::from(h)*ratio);
     let max_h=max_w/ratio;
-    let min_scale=if s.upscale {0.01} else {
-        (f64::from(s.width)/max_w).max(f64::from(s.height)/max_h).clamp(0.01,1.0)
-    };
+    let min_scale=f64::from(crop_min_scale(w,h,s));
     let fraction=if crop.scale.is_finite(){f64::from(crop.scale).clamp(min_scale,1.0)}else{1.0};
     let cw=(max_w*fraction).round().clamp(1.0,f64::from(w)) as u32;
     let ch=(max_h*fraction).round().clamp(1.0,f64::from(h)) as u32;
