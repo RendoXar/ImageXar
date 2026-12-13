@@ -69,7 +69,7 @@ EXIF orientation is applied. Source EXIF, XMP and ICC payloads are not copied. I
 
 ## Updates
 
-Open **Settings** in the footer to check for published releases. Optional startup checks are off by default. Download, SHA-256 verification and installation are separate steps; installation requires approval and restarts the portable executable. Use the standard executable filename and a writable program directory. A temporary helper waits for the application to exit, retains a recovery copy until startup is confirmed and cleans its own files after success. Unsigned releases are verified by HTTPS and SHA-256, not by publisher signature.
+Open **Settings** in the footer to check for published releases. Optional startup checks are off by default. Download, SHA-256 verification and installation are separate steps; installation requires approval and restarts the portable executable. Use the standard executable filename and a writable program directory. A temporary helper waits for the application to exit, retains a recovery copy until startup is confirmed and cleans its own files after success. For updates initiated by this version, launch failure, early process exit or a missing startup confirmation after 40 seconds triggers automatic restoration. Only the launched replacement process is terminated if needed; the recovery copy is kept until the restored application confirms startup. If restoration cannot be confirmed, retain the recovery directory for manual recovery. Known staging files are cleaned after confirmed success or rollback; interrupted cleanup may leave files. The first update from an older version still uses that version's helper. Unsigned releases are verified by HTTPS and SHA-256, not by publisher signature.
 
 ## Local data and privacy
 
