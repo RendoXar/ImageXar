@@ -91,6 +91,7 @@ pub struct ImageXar {
     crops: HashMap<PathBuf,CropSelection>,
     crop_dirty: bool,
     confirm_reset: bool,
+    preferences_unsaved: bool,
 }
 
 impl Default for ImageXar {
@@ -102,7 +103,7 @@ impl Default for ImageXar {
         let status_error = !status.is_empty();
         Self {
             language: if prefs.english {Language::English} else {Language::German}, files: Vec::new(), selected: None,
-            output: prefs.output.clone(), settings: Settings::default(), recursive: false,
+            output: prefs.output.clone(), settings: prefs.settings.clone(), recursive: prefs.recursive,
             preview: None, receiver: None, cancel: Arc::new(AtomicBool::new(false)),
             progress: (0, 0), status, status_error, results: Vec::new(),
             banner: None, thumbs: HashMap::new(), thumb_receiver: None, thumb_next: None,
@@ -110,6 +111,7 @@ impl Default for ImageXar {
             prefs, move_original: false, preset_name: String::new(), edit_preset: None,
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
+            preferences_unsaved: false,
         }
     }
 }
@@ -201,9 +203,19 @@ impl ImageXar {
     fn save_preferences(&mut self) {
         self.prefs.output = self.output.clone();
         self.prefs.english = self.language == Language::English;
-        if let Err(e) = self.prefs.save() {
-            self.set_status(format!("{}: {e}", self.language.t("Einstellungen nicht gespeichert","Settings not saved")), true);
+        self.prefs.settings = self.settings.clone();
+        self.prefs.recursive = self.recursive;
+        match self.prefs.save(){
+            Ok(())=>self.preferences_unsaved=false,
+            Err(e)=>{
+                self.preferences_unsaved=true;
+                self.set_status(format!("{}: {e}", self.language.t("Einstellungen nicht gespeichert","Settings not saved")), true);
+            }
         }
+    }
+
+    fn conversion_preferences_changed(&self)->bool{
+        self.prefs.settings!=self.settings || self.prefs.recursive!=self.recursive
     }
 
     fn choose_archive(&mut self) -> bool {
@@ -899,7 +911,14 @@ fn metric(ui: &mut egui::Ui,label:&str,value:Option<String>,detail:Option<String
 impl eframe::App for ImageXar {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
-        if self.busy() && ctx.input(|i|i.viewport().close_requested()) {
+        let closing=ctx.input(|i|i.viewport().close_requested());
+        if closing && !self.busy() && (self.conversion_preferences_changed() || self.preferences_unsaved) {
+            self.save_preferences();
+            if self.preferences_unsaved {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        if self.busy() && closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.set_status(self.language.t("Bitte Verarbeitung beenden oder abbrechen, bevor du das Fenster schließt.","Finish or cancel processing before closing the window."),false);
         }
@@ -951,7 +970,7 @@ impl eframe::App for ImageXar {
             let l=self.language;let mut open=true;let mut reset=false;
             egui::Window::new(l.t("Lokale Einstellungen entfernen?","Remove local settings?")).open(&mut open)
                 .collapsible(false).resizable(false).show(ctx,|ui|{
-                    ui.label(l.t("Löscht nur ImageXar-Vorlagen, Ordnerwahl und Sprache. Bilder bleiben erhalten.","Deletes only ImageXar presets, folder choices and language. Images are not touched."));
+                    ui.label(l.t("Löscht ImageXar-Vorlagen, Ordnerwahl, Sprache und Konvertierungseinstellungen. Bilder bleiben erhalten.","Deletes ImageXar presets, folder choices, language and conversion settings. Images are not touched."));
                     ui.horizontal(|ui|{
                         if ui.button(l.t("Einstellungen entfernen","Remove settings")).clicked(){reset=true;}
                         if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_reset=false;}
@@ -962,6 +981,9 @@ impl eframe::App for ImageXar {
                     Ok(())=>{
                         self.prefs=Preferences::default();self.output=None;self.move_original=false;
                         self.language=Language::German;
+                        self.settings=Settings::default();self.recursive=false;
+                        self.preferences_unsaved=false;
+                        self.queue_preview();
                         self.set_status("Lokale Einstellungen entfernt.",false);
                     }
                     Err(e)=>self.set_status(e.to_string(),true),
@@ -979,6 +1001,11 @@ impl eframe::App for ImageXar {
                 if delay.is_zero(){self.start_preview(ctx);}
                 else{ctx.request_repaint_after(delay);}
             }
+        }
+        // Write only after a real preference change, and not during a slider drag.
+        if !self.preset_dialog && !ctx.input(|i|i.pointer.any_down())
+            && self.conversion_preferences_changed(){
+            self.save_preferences();
         }
         self.start_thumbnail(ctx);
         if let (Some(output),Some(preview))=(self.zoom,self.preview.as_ref()) {

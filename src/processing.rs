@@ -1,4 +1,5 @@
 //! Image conversion; never writes to the source file.
+use serde::{Deserialize, Serialize};
 use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
     imageops::{self, FilterType},
@@ -18,7 +19,7 @@ pub const MAX_PIXELS: u64 = 80_000_000;
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Format { WebP, Jpeg, Png }
 
 impl Format {
@@ -30,10 +31,11 @@ impl Format {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resize { Original, Fit, Crop, Manual, Pad }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub width: u32,
     pub height: u32,

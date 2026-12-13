@@ -17,6 +17,8 @@ pub struct Preferences {
     pub output: Option<PathBuf>,
     pub archive: Option<PathBuf>,
     pub english: bool,
+    pub settings: processing::Settings,
+    pub recursive: bool,
 }
 
 fn config_root() -> Result<PathBuf> {
@@ -66,8 +68,15 @@ impl Preferences {
         Ok(config_root()?.join("ImageXar").join("settings.json"))
     }
     fn parse(bytes:&[u8])->Result<Self>{
-        let prefs:Self=serde_json::from_slice(bytes)?;
+        let mut prefs:Self=serde_json::from_slice(bytes)?;
         for p in &prefs.presets {validate(p)?;}
+        // Preserve valid presets and paths even if a stored dimension or quality is invalid.
+        if processing::dimensions_ok(prefs.settings.width,prefs.settings.height).is_err(){
+            let defaults=processing::Settings::default();
+            prefs.settings.width=defaults.width;
+            prefs.settings.height=defaults.height;
+        }
+        prefs.settings.quality=prefs.settings.quality.clamp(1,100);
         Ok(prefs)
     }
     pub fn load() -> Result<Self> {
@@ -155,6 +164,33 @@ mod tests {
         assert_eq!(fs::read(&other).unwrap(),b"keep");
         assert!(target.is_file());
         assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn conversion_settings_survive_repeated_saves_and_legacy_load(){
+        use crate::processing::{Format,Resize,Settings};
+        let root=std::env::temp_dir().join(format!("imagexar-persistence-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path=root.join("RendoXar").join("ImageXar").join("settings.json");
+        let legacy=root.join("ImageXar").join("settings.json");
+        let old=Preferences::parse(br#"{"presets":[{"name":"Cover","width":800,"height":1200}],"english":true}"#).unwrap();
+        assert_eq!(old.settings,Settings::default());
+        let mut prefs=old;
+        prefs.settings=Settings{width:960,height:499,resize:Resize::Manual,format:Format::Jpeg,
+            quality:73,lossless:true,upscale:true,background:[13,22,33]};
+        prefs.recursive=true;
+        prefs.output=Some(root.join("exports"));
+        prefs.archive=Some(root.join("originals"));
+        prefs.save_to(&path).unwrap();
+        prefs.settings.quality=81;
+        prefs.save_to(&path).unwrap();
+        let restored=Preferences::load_from(path.clone(),legacy).unwrap();
+        assert_eq!(restored.settings,prefs.settings);
+        assert!(restored.recursive && restored.english);
+        assert_eq!(restored.output,prefs.output);
+        assert_eq!(restored.archive,prefs.archive);
+        assert_eq!(restored.presets[0].name,"Cover");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(),1);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

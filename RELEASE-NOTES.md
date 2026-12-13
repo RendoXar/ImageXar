@@ -1,6 +1,8 @@
-# ImageXar 0.4.1
+# ImageXar 0.4.2
 
 Public release candidate of the Xar utility family.
+
+0.4.2 restores the last-used conversion settings and recursive import preference across restarts. Original relocation remains off by default; its destination is retained.
 
 0.4.1 fixes automatic preview refresh after changes to output settings, uses a subtle overlay scrollbar in the output panel and translates common crop validation messages.
 

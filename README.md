@@ -36,7 +36,7 @@ Download a Windows x64 ZIP from [Releases](https://github.com/RendoXar/ImageXar/
 
 Moving originals is **off by default every time the application starts**. Enabling it requires a different destination folder and confirmation. Exports and archived originals use exclusive new filenames; conflicts are numbered. Before removing the source, ImageXar verifies the exported image and compares the original copy byte-for-byte. An unsuccessful move is reported separately from the already written export. Do not edit or replace source files concurrently during processing. Original content is preserved, but filesystem timestamps and permissions are not guaranteed to be copied.
 
-Presets, folder selections and language are stored locally in `%APPDATA%\RendoXar\ImageXar\settings.json` on Windows. Existing 0.3.0 settings are migrated and the old file removed only after verification. Previews and crop selections stay in memory; no persistent cache, logs, registry entries or background services. Failed settings writes clean their temporary file; stale app-owned temporary files older than 24 hours are cleaned on startup. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications.
+Presets, folder selections, language, last-used conversion settings (dimensions, resize mode, format, quality, lossless, upscaling and background) and the recursive import preference are stored locally in `%APPDATA%\RendoXar\ImageXar\settings.json` on Windows. Existing 0.3.0 settings are migrated and the old file removed only after verification. Previews and crop selections stay in memory; no persistent cache, logs, registry entries or background services. Failed settings writes clean their temporary file; stale app-owned temporary files older than 24 hours are cleaned on startup. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications.
 
 ## Formats and limits
 
@@ -57,6 +57,6 @@ The application uses egui/eframe, image, rfd, libwebp through a Rust binding and
 
 ## Status
 
-**0.4.1 — release candidate.** Version 0.3.0 passed all seven tests in the Windows build without compiler warnings. Version 0.4.0 passed nine tests without warnings. Version 0.4.1 fixes automatic preview refresh after output settings change and reduces the options scrollbar. The new build and final local acceptance are pending.
+**0.4.2 — release candidate.** Version 0.3.0 passed all seven tests in the Windows build without compiler warnings. Version 0.4.0 passed nine tests without warnings. Version 0.4.1 fixes automatic preview refresh after output settings change and reduces the options scrollbar. Version 0.4.2 also restores the last-used conversion options and recursive folder import on restart. The new build and final local acceptance are pending.
 
 GPL-3.0-only · [License](LICENSE) · by RendoXar
