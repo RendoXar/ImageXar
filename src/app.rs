@@ -249,7 +249,7 @@ impl ImageXar {
 
     fn library(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
-        ui.heading(l.t("Dateien", "Files"));
+        theme::heading(ui, l.t("Dateien", "Files"));
         ui.label(RichText::new(format!("{} / {MAX_FILES}", self.files.len())).color(theme::MUTED));
         ui.separator();
         ui.add_enabled_ui(!self.busy(), |ui| {
@@ -292,7 +292,7 @@ impl ImageXar {
     fn options(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
         let old = self.settings.clone();
-        ui.heading(l.t("Ausgabe", "Output"));
+        theme::heading(ui, l.t("Ausgabe", "Output"));
         ui.separator();
         egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_enabled_ui(!self.busy(), |ui| {
@@ -364,7 +364,7 @@ impl ImageXar {
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let l = self.language;
         ui.horizontal(|ui| {
-            ui.heading(l.t("Vorschau", "Preview"));
+            theme::heading(ui, l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(self.selected.is_some() && !self.busy(),
                     egui::Button::new(l.t("Vorschau aktualisieren", "Refresh preview"))).clicked() {
@@ -388,10 +388,10 @@ impl ImageXar {
             metric(&mut cols[1], l.t("Ausgabedatei", "Output size"), p.map(|p| size(p.output_bytes)), theme::TEXT);
             let saving = p.filter(|p| p.input_bytes > 0).map(|p| 100.0 - p.output_bytes as f64 / p.input_bytes as f64 * 100.0);
             metric(&mut cols[2], l.t("Ersparnis", "Savings"), saving.map(|x| format!("{x:.1} %")),
-                if saving.is_some_and(|x| x < 0.0) { theme::WARNING } else { theme::SUCCESS });
+                match saving { Some(x) if x < 0.0 => theme::WARNING, Some(_) => theme::SUCCESS, None => theme::MUTED });
         });
         ui.separator();
-        ui.heading(l.t("Ergebnisse", "Results"));
+        theme::heading(ui, l.t("Ergebnisse", "Results"));
         egui::ScrollArea::vertical().id_salt("results").auto_shrink([false, false]).show(ui, |ui| {
             if self.results.is_empty() {
                 ui.label(RichText::new(l.t("Noch kein Export ausgeführt.", "No export yet.")).color(theme::MUTED));
@@ -459,7 +459,7 @@ fn image_panel(ui: &mut egui::Ui, title: &str, data: Option<(&TextureHandle, (u3
 }
 
 fn metric(ui: &mut egui::Ui, label: &str, value: Option<String>, color: egui::Color32) {
-    egui::Frame::default().fill(theme::FIELD).inner_margin(8).show(ui, |ui| {
+    egui::Frame::default().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(8).show(ui, |ui| {
         ui.set_min_width((ui.available_width() - 2.0).max(0.0));
         ui.label(RichText::new(label).small().color(theme::MUTED));
         ui.label(RichText::new(value.unwrap_or_else(|| "—".into())).size(18.0).color(color).strong());
@@ -482,7 +482,7 @@ impl eframe::App for ImageXar {
         }
         egui::TopBottomPanel::top("header").frame(theme::panel()).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ImageXar").size(17.0).strong());
+                ui.label(RichText::new("ImageXar").size(18.0).color(theme::TITLE));
                 ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().color(theme::MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.selectable_value(&mut self.language, Language::English, "EN");

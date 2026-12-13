@@ -2,7 +2,7 @@
 
 **Local image conversion and resizing.** A compact Rust desktop tool by RendoXar.
 
-Development version 0.1.0 · Windows x64 first · German / English.
+Development version 0.1.1 · Windows x64 first · German / English.
 
 ImageXar is independent of RendoXar HQ and the older GFX Studio. It uses a neutral graphite interface, no accounts, no telemetry and no network-based image processing.
 
@@ -48,6 +48,6 @@ The application is written in Rust, using egui/eframe, image and native file dia
 
 ## Development status
 
-Source committed for the first local build. Compilation, tests and Windows visual acceptance have not yet been verified. This is not a production release.
+Version 0.1.0 compiled successfully in Windows build #1, including the core tests; the native application was started successfully. Version 0.1.1 refines the graphite theme and window icon. Its build and visual acceptance are pending. This is not a production release.
 
 GPL-3.0-only · by RendoXar.
