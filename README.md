@@ -15,7 +15,7 @@ Windows x64 · Rust · GPL-3.0 · DE / EN
 - Import individual images or folders, including drag and drop and optional subfolders.
 - Convert to WebP (lossy or lossless), JPEG and PNG.
 - Resize proportionally, crop to exact dimensions (centered or interactive), pad with a solid background or retain the original size.
-- Save, edit and delete named custom dimension presets.
+- Choose original dimensions or built-in size presets; save, edit and delete named custom dimension presets. The selected preset is remembered independently of its dimensions.
 - Move and resize a fixed-ratio crop selection directly on the original preview, independently for each image. Unedited images use a centered crop.
 - Compare real encoded previews, dimensions, sizes and compression savings.
 - Export batches locally, with per-file results and cancellation between images.
@@ -25,7 +25,7 @@ No accounts, cloud processing, telemetry, Electron or Node.js.
 
 ## Getting started
 
-Download a Windows x64 ZIP from [Releases](https://github.com/RendoXar/ImageXar/releases) once published. Extract it and run `ImageXar.exe`. No Rust installation is needed for the prebuilt executable. The portable executable is unsigned; Windows may show a SmartScreen warning. Check the published SHA-256 checksum before running it.
+Download a Windows x64 ZIP from [Releases](https://github.com/RendoXar/ImageXar/releases). Extract it and run `ImageXar.exe`. No Rust installation is needed for the prebuilt executable. The portable executable is unsigned; Windows may show a SmartScreen warning. Check the published SHA-256 checksum before running it.
 
 1. Add images.
 2. Select a size preset or set your own dimensions; choose format and quality.
@@ -57,6 +57,6 @@ The application uses egui/eframe, image, rfd, libwebp through a Rust binding and
 
 ## Status
 
-**0.4.2 — release candidate.** Version 0.3.0 passed all seven tests in the Windows build without compiler warnings. Version 0.4.0 passed nine tests without warnings. Version 0.4.1 fixes automatic preview refresh after output settings change and reduces the options scrollbar. Version 0.4.2 also restores the last-used conversion options and recursive folder import on restart. The new build and final local acceptance are pending.
+**Latest published release: [0.4.2](https://github.com/RendoXar/ImageXar/releases/tag/v0.4.2).** Version 0.4.3 is being prepared with an explicit original-size preset and corrected preset selection. See [Releases](https://github.com/RendoXar/ImageXar/releases) for available downloads.
 
 GPL-3.0-only · [License](LICENSE) · by RendoXar

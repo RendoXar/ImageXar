@@ -1,5 +1,5 @@
 use crate::{chrome, theme};
-use imagexar::preferences::{self, Preferences, Preset};
+use imagexar::preferences::{self, Preferences, Preset, PresetChoice, BUILTIN_PRESETS};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle};
 use image::DynamicImage;
 use imagexar::processing::{self, CropSelection, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
@@ -92,6 +92,7 @@ pub struct ImageXar {
     crop_dirty: bool,
     confirm_reset: bool,
     preferences_unsaved: bool,
+    selected_preset: Option<PresetChoice>,
 }
 
 impl Default for ImageXar {
@@ -108,6 +109,7 @@ impl Default for ImageXar {
             progress: (0, 0), status, status_error, results: Vec::new(),
             banner: None, thumbs: HashMap::new(), thumb_receiver: None, thumb_next: None,
             preview_requested: false, preview_due: None, zoom: None,
+            selected_preset:prefs.selected_preset.clone(),
             prefs, move_original: false, preset_name: String::new(), edit_preset: None,
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
@@ -205,6 +207,7 @@ impl ImageXar {
         self.prefs.english = self.language == Language::English;
         self.prefs.settings = self.settings.clone();
         self.prefs.recursive = self.recursive;
+        self.prefs.selected_preset = self.selected_preset.clone();
         match self.prefs.save(){
             Ok(())=>self.preferences_unsaved=false,
             Err(e)=>{
@@ -216,6 +219,7 @@ impl ImageXar {
 
     fn conversion_preferences_changed(&self)->bool{
         self.prefs.settings!=self.settings || self.prefs.recursive!=self.recursive
+            || self.prefs.selected_preset!=self.selected_preset
     }
 
     fn choose_archive(&mut self) -> bool {
@@ -520,19 +524,33 @@ impl ImageXar {
         egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset, |ui| {
                 ui.label(RichText::new(l.t("Abmessungen", "Dimensions")).font(theme::bold(14.0)));
+                let label=if self.settings.resize==Resize::Original {
+                    l.t("Original behalten","Keep original size").to_owned()
+                }else{
+                    self.selected_preset.as_ref().filter(|choice|choice.matches_dimensions(&self.prefs.presets,&self.settings))
+                        .map(|choice|choice.label().to_owned()).unwrap_or_else(||l.t("Eigene Abmessungen","Custom dimensions").to_owned())
+                };
                 egui::ComboBox::from_id_salt("preset").width(ui.available_width())
-                    .selected_text(self.prefs.presets.iter().find(|p|p.width==self.settings.width&&p.height==self.settings.height)
-                        .map(|p|p.name.as_str()).unwrap_or(l.t("Vorlage wählen", "Choose preset"))).show_ui(ui, |ui| {
-                        for (label, w, h) in [("HD", 1280, 720), ("Full HD", 1920, 1080), ("QHD", 2560, 1440),
-                            ("Ultrawide", 3440, 1440), ("4K", 3840, 2160), ("Square", 1080, 1080)] {
-                            if ui.selectable_label(false, label).clicked() {
-                                self.settings.width = w; self.settings.height = h;
+                    .selected_text(label).show_ui(ui, |ui| {
+                        if ui.selectable_label(self.settings.resize==Resize::Original,l.t("Original behalten","Keep original size")).clicked(){
+                            self.settings.resize=Resize::Original;
+                        }
+                        ui.separator();
+                        for &(label,w,h) in BUILTIN_PRESETS {
+                            let choice=PresetChoice::Standard(label.to_owned());
+                            let selected=self.settings.resize!=Resize::Original && self.selected_preset.as_ref()==Some(&choice);
+                            if ui.selectable_label(selected,format!("{label} · {w} × {h}")).clicked() {
+                                self.selected_preset=Some(choice);
+                                self.settings.width=w;self.settings.height=h;
                                 if self.settings.resize!=Resize::Manual {self.settings.resize=Resize::Fit;}
                             }
                         }
                         if !self.prefs.presets.is_empty() {ui.separator();}
                         for p in &self.prefs.presets {
-                            if ui.selectable_label(false,format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
+                            let choice=PresetChoice::Custom(p.name.clone());
+                            let selected=self.settings.resize!=Resize::Original && self.selected_preset.as_ref()==Some(&choice);
+                            if ui.selectable_label(selected,format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
+                                self.selected_preset=Some(choice);
                                 self.settings.width=p.width;self.settings.height=p.height;
                                 if self.settings.resize!=Resize::Manual {self.settings.resize=Resize::Fit;}
                             }
@@ -548,7 +566,9 @@ impl ImageXar {
                             ui.selectable_value(&mut self.settings.resize, mode, resize_label(l, mode));
                         }
                     });
-                ui.add_enabled_ui(self.settings.resize != Resize::Original, |ui| {
+                if self.settings.resize==Resize::Original {
+                    ui.label(RichText::new(l.t("Originalabmessungen je Bild","Original dimensions per image")).small().color(theme::MUTED));
+                }else{
                     ui.columns(2, |cols| {
                         cols[0].label(l.t("Breite (px)", "Width (px)"));
                         cols[0].add(egui::DragValue::new(&mut self.settings.width).range(1..=MAX_EDGE));
@@ -556,7 +576,7 @@ impl ImageXar {
                         cols[1].add(egui::DragValue::new(&mut self.settings.height).range(1..=MAX_EDGE));
                     });
                     ui.checkbox(&mut self.settings.upscale, l.t("Hochskalierung erlauben", "Allow upscaling"));
-                });
+                }
                 ui.separator();
                 ui.label(RichText::new(l.t("Dateiformat", "File format")).font(theme::bold(14.0)));
                 egui::ComboBox::from_id_salt("format").width(ui.available_width())
@@ -606,6 +626,9 @@ impl ImageXar {
                 });
             });
         });
+        if self.selected_preset.as_ref().is_some_and(|choice|!choice.matches_dimensions(&self.prefs.presets,&self.settings)) {
+            self.selected_preset=None;
+        }
         if old != self.settings { self.queue_preview(); }
     }
 
@@ -623,6 +646,7 @@ impl ImageXar {
                 for (i,p) in self.prefs.presets.iter().enumerate() {
                     if ui.selectable_label(self.edit_preset==Some(i),format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
                         self.edit_preset=Some(i);self.preset_name=p.name.clone();
+                        self.selected_preset=Some(PresetChoice::Custom(p.name.clone()));
                         self.settings.width=p.width;self.settings.height=p.height;
                         self.settings.resize=Resize::Fit;self.crop_dirty=true;self.zoom=None;
                     }
@@ -653,15 +677,23 @@ impl ImageXar {
             else if self.prefs.presets.iter().enumerate().any(|(i,x)|Some(i)!=self.edit_preset&&x.name.eq_ignore_ascii_case(&p.name)){
                 self.set_status(l.t("Vorlagenname bereits vorhanden.","Preset name already exists."),true);
             } else {
+                self.selected_preset=Some(PresetChoice::Custom(p.name.clone()));
                 if let Some(i)=self.edit_preset {self.prefs.presets[i]=p;}
                 else {self.prefs.presets.push(p);self.edit_preset=Some(self.prefs.presets.len()-1);}
                 self.save_preferences();
             }
         }
         if delete {
-            if let Some(i)=self.edit_preset.take(){self.prefs.presets.remove(i);self.preset_name.clear();self.save_preferences();}
+            if let Some(i)=self.edit_preset.take(){
+                let removed=self.prefs.presets.remove(i);
+                if self.selected_preset.as_ref()==Some(&PresetChoice::Custom(removed.name)){self.selected_preset=None;}
+                self.preset_name.clear();self.save_preferences();
+            }
         }
         self.preset_dialog=open;
+        if self.selected_preset.as_ref().is_some_and(|choice|!choice.matches_dimensions(&self.prefs.presets,&self.settings)){
+            self.selected_preset=None;
+        }
         if previous_settings != self.settings {self.queue_preview();}
     }
 
@@ -981,7 +1013,7 @@ impl eframe::App for ImageXar {
                     Ok(())=>{
                         self.prefs=Preferences::default();self.output=None;self.move_original=false;
                         self.language=Language::German;
-                        self.settings=Settings::default();self.recursive=false;
+                        self.settings=Settings::default();self.recursive=false;self.selected_preset=None;
                         self.preferences_unsaved=false;
                         self.queue_preview();
                         self.set_status("Lokale Einstellungen entfernt.",false);

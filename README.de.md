@@ -4,11 +4,11 @@
 
 **Bilder lokal konvertieren und skalieren.** Rust · Windows x64 · GPL-3.0 · Deutsch / Englisch.
 
-Dateien und Ordner importieren, WebP/JPEG/PNG erzeugen, proportional skalieren, zentriert oder interaktiv zuschneiden oder auffüllen. Eigene Abmessungsvorlagen speichern, bearbeiten und löschen. Individuellen Ausschnitt je Bild direkt in der Originalvorschau verschieben und skalieren. Nicht bearbeitete Bilder verwenden den zentrierten Ausschnitt. Echte Ausgabevorschau, Größenvergleich, Stapelverarbeitung und optionale Originalverschiebung.
+Dateien und Ordner importieren, WebP/JPEG/PNG erzeugen, proportional skalieren, zentriert oder interaktiv zuschneiden oder auffüllen. Originalabmessungen behalten oder eine Standardvorlage wählen. Eigene Abmessungsvorlagen speichern, bearbeiten und löschen; die gewählte Vorlage wird unabhängig von ihren Pixelmaßen gespeichert. Individuellen Ausschnitt je Bild direkt in der Originalvorschau verschieben und skalieren. Nicht bearbeitete Bilder verwenden den zentrierten Ausschnitt. Echte Ausgabevorschau, Größenvergleich, Stapelverarbeitung und optionale Originalverschiebung.
 
 ## Start
 
-Nach Veröffentlichung das Windows-ZIP unter [Releases](https://github.com/RendoXar/ImageXar/releases) herunterladen, entpacken und `ImageXar.exe` starten. Die EXE ist nicht digital signiert; Windows kann deshalb SmartScreen anzeigen. Vor dem Start die veröffentlichte SHA-256-Prüfsumme vergleichen.
+Das Windows-ZIP unter [Releases](https://github.com/RendoXar/ImageXar/releases) herunterladen, entpacken und `ImageXar.exe` starten. Die EXE ist nicht digital signiert; Windows kann deshalb SmartScreen anzeigen. Vor dem Start die veröffentlichte SHA-256-Prüfsumme vergleichen.
 
 1. Bilder hinzufügen.
 2. Abmessungen, Format und Qualität wählen.
@@ -32,6 +32,6 @@ cargo build --release
 
 Kein Electron, Node.js, Cloud-Dienst oder Telemetrie.
 
-**0.4.2 — Release-Kandidat.** Der Windows-Build 0.3.0 war mit sieben bestandenen Tests warnungsfrei. Version 0.4.0 bestand neun Tests ohne Warnungen. Version 0.4.1 korrigiert die automatische Vorschau nach Einstellungsänderungen und den Scrollbalken der Ausgabe. Version 0.4.2 speichert zusätzlich die zuletzt verwendeten Konvertierungseinstellungen und die Unterordneroption. Neuer Build und abschließende Abnahme stehen aus.
+**Letzte veröffentlichte Version: [0.4.2](https://github.com/RendoXar/ImageXar/releases/tag/v0.4.2).** Version 0.4.3 wird mit einer expliziten Originalgrößenvorlage und korrigierter Vorlagenauswahl vorbereitet. Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases).
 
 [English README](README.md) · [Lizenz](LICENSE) · by RendoXar

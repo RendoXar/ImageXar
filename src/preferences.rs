@@ -10,6 +10,31 @@ pub struct Preset {
     pub height: u32,
 }
 
+pub const BUILTIN_PRESETS: &[(&str,u32,u32)] = &[
+    ("HD",1280,720),("Full HD",1920,1080),("QHD",2560,1440),
+    ("Ultrawide",3440,1440),("4K",3840,2160),("Square",1080,1080),
+];
+
+/// Remember which entry the user selected, not merely its pixel dimensions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresetChoice {
+    Standard(String),
+    Custom(String),
+}
+
+impl PresetChoice {
+    pub fn label(&self)->&str {
+        match self {Self::Standard(name)|Self::Custom(name)=>name}
+    }
+    pub fn matches_dimensions(&self,presets:&[Preset],settings:&processing::Settings)->bool {
+        let dims=match self {
+            Self::Standard(name)=>BUILTIN_PRESETS.iter().find(|(label,_,_)|*label==name.as_str()).map(|(_,w,h)|(*w,*h)),
+            Self::Custom(name)=>presets.iter().find(|p|p.name==*name).map(|p|(p.width,p.height)),
+        };
+        dims==Some((settings.width,settings.height))
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -19,6 +44,7 @@ pub struct Preferences {
     pub english: bool,
     pub settings: processing::Settings,
     pub recursive: bool,
+    pub selected_preset: Option<PresetChoice>,
 }
 
 fn config_root() -> Result<PathBuf> {
@@ -77,6 +103,9 @@ impl Preferences {
             prefs.settings.height=defaults.height;
         }
         prefs.settings.quality=prefs.settings.quality.clamp(1,100);
+        if prefs.selected_preset.as_ref().is_some_and(|choice|!choice.matches_dimensions(&prefs.presets,&prefs.settings)) {
+            prefs.selected_preset=None;
+        }
         Ok(prefs)
     }
     pub fn load() -> Result<Self> {
@@ -192,6 +221,24 @@ mod tests {
         assert_eq!(restored.presets[0].name,"Cover");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(),1);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn equal_dimensions_do_not_merge_preset_choices(){
+        let mut prefs=Preferences::default();
+        prefs.settings.width=1280; prefs.settings.height=720;
+        prefs.presets.push(Preset{name:"News".into(),width:1280,height:720});
+        let hd=PresetChoice::Standard("HD".into());
+        let news=PresetChoice::Custom("News".into());
+        assert_ne!(hd,news);
+        for choice in [hd,news] {
+            prefs.selected_preset=Some(choice.clone());
+            let restored=Preferences::parse(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+            assert_eq!(restored.selected_preset,Some(choice));
+        }
+        prefs.settings.width=960;
+        assert!(Preferences::parse(&serde_json::to_vec(&prefs).unwrap()).unwrap().selected_preset.is_none());
+        let legacy=Preferences::parse(br#"{"presets":[{"name":"News","width":1280,"height":720}],"settings":{"width":1280,"height":720}}"#).unwrap();
+        assert!(legacy.selected_preset.is_none());
     }
     #[test]
     fn preset_roundtrip_and_validation() {
