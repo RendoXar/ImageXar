@@ -1,6 +1,6 @@
-# ImageXar 0.3.0
+# ImageXar 0.4.0
 
-First public release candidate of the Xar utility family.
+Public release candidate of the Xar utility family.
 
 - Rust desktop image converter with the Xar Design Master.
 - PNG, JPEG and WebP export, resizing, crop, pad and original size.
@@ -8,7 +8,10 @@ First public release candidate of the Xar utility family.
 - Named custom size presets, retained output and original folders.
 - Optional verified original relocation, off by default.
 - Smaller quality slider and explicit f32 stroke widths.
+- Interactive per-image crop with a fixed target aspect ratio, move/resize controls and real encoded preview.
+- Compact German/English language dropdown.
+- Central per-user settings, verified migration and explicit local preferences reset; no persistent image cache.
 
 Windows x64 portable ZIP. Extract and start ImageXar.exe. Verify the SHA256SUMS.txt file against the ZIP. Unsigned executable; no telemetry or accounts.
 
-Before publishing this draft, verify the local conversion, preset persistence and original move with disposable images.
+Before publishing this draft, verify the local conversion, preset persistence, original move, manual crop and settings migration with disposable images.

@@ -14,8 +14,9 @@ Windows x64 · Rust · GPL-3.0 · DE / EN
 
 - Import individual images or folders, including drag and drop and optional subfolders.
 - Convert to WebP (lossy or lossless), JPEG and PNG.
-- Resize proportionally, crop to exact dimensions, pad with a solid background or retain the original size.
+- Resize proportionally, crop to exact dimensions (centered or interactive), pad with a solid background or retain the original size.
 - Save, edit and delete named custom dimension presets.
+- Move and resize a fixed-ratio crop selection directly on the original preview, independently for each image. Unedited images use a centered crop.
 - Compare real encoded previews, dimensions, sizes and compression savings.
 - Export batches locally, with per-file results and cancellation between images.
 - Optionally move originals to a separate folder after a verified export.
@@ -35,7 +36,7 @@ Download a Windows x64 ZIP from [Releases](https://github.com/RendoXar/ImageXar/
 
 Moving originals is **off by default every time the application starts**. Enabling it requires a different destination folder and confirmation. Exports and archived originals use exclusive new filenames; conflicts are numbered. Before removing the source, ImageXar verifies the exported image and compares the original copy byte-for-byte. An unsuccessful move is reported separately from the already written export. Do not edit or replace source files concurrently during processing. Original content is preserved, but filesystem timestamps and permissions are not guaranteed to be copied.
 
-Presets, folder selections and language are stored locally in `%APPDATA%\ImageXar\settings.json` on Windows. The program itself is portable; its preferences are per user.
+Presets, folder selections and language are stored locally in `%APPDATA%\RendoXar\ImageXar\settings.json` on Windows. Existing 0.3.0 settings are migrated and the old file removed only after verification. Previews and crop selections stay in memory; no persistent cache, logs, registry entries or background services. Failed settings writes clean their temporary file; stale app-owned temporary files older than 24 hours are cleaned on startup. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications.
 
 ## Formats and limits
 
@@ -56,6 +57,6 @@ The application uses egui/eframe, image, rfd, libwebp through a Rust binding and
 
 ## Status
 
-**0.3.0 — release candidate.** The 0.2.0 Windows build and four original core tests passed. The new custom presets and original relocation require the new build and a local smoke test before publication.
+**0.4.0 — release candidate.** Version 0.3.0 passed all seven tests in the Windows build without compiler warnings. Manual cropping, language dropdown and clean-storage migration require the new build and local acceptance before publication.
 
 GPL-3.0-only · [License](LICENSE) · by RendoXar

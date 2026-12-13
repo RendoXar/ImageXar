@@ -37,6 +37,8 @@ jobs:
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release/imagexar.exe dist/ImageXar.exe
           Copy-Item LICENSE,README.md,README.de.md,Cargo.lock dist/
+          New-Item -ItemType Directory -Path dist/assets
+          Copy-Item assets/readme-banner.svg dist/assets/
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
           $zip = "ImageXar-v$version-Windows-x64.zip"
           Compress-Archive -Path dist/* -DestinationPath $zip

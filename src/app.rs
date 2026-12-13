@@ -318,7 +318,7 @@ impl ImageXar {
                             });
                             self.crop_dirty=false;
                         }
-                        Err(e) => self.set_status(e.to_string(), true),
+                        Err(e) => { self.preview=None; self.crop_dirty=false; self.set_status(e.to_string(), true); }
                     }
                 }
                 Ok(Event::Progress { done, total, name, error, moved }) => {
@@ -328,7 +328,7 @@ impl ImageXar {
                         self.files.retain(|p|p!=&path);
                         self.thumbs.remove(&path);self.crops.remove(&path);self.crop_dirty=false;
                         self.selected=if self.files.is_empty(){None}else{Some(0)};
-                        self.preview=None;self.zoom=None;self.crop_dirty=true;self.preview_requested=false;
+                        self.preview=None;self.zoom=None;self.crop_dirty=false;self.preview_requested=false;
                     }
                 }
                 Ok(Event::Finished { successful, failed, cancelled }) => {
@@ -574,7 +574,7 @@ impl ImageXar {
                     if ui.selectable_label(self.edit_preset==Some(i),format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
                         self.edit_preset=Some(i);self.preset_name=p.name.clone();
                         self.settings.width=p.width;self.settings.height=p.height;
-                        self.settings.resize=Resize::Fit;self.preview=None;self.zoom=None;
+                        self.settings.resize=Resize::Fit;self.crop_dirty=true;self.zoom=None;
                     }
                 }
             });
@@ -591,7 +591,7 @@ impl ImageXar {
                 cols[1].label(l.t("Höhe (px)","Height (px)"));
                 cols[1].add(egui::DragValue::new(&mut self.settings.height).range(1..=MAX_EDGE));
             });
-            if before!=(self.settings.width,self.settings.height) {self.preview=None;self.zoom=None;}
+            if before!=(self.settings.width,self.settings.height) {self.crop_dirty=true;self.zoom=None;}
             ui.horizontal(|ui|{
                 if ui.add(theme::primary(l.t("Speichern","Save"))).clicked(){save=true;}
                 if ui.add_enabled(self.edit_preset.is_some(),egui::Button::new(l.t("Löschen","Delete"))).clicked(){delete=true;}
