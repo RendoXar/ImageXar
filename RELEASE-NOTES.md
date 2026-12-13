@@ -1,10 +1,12 @@
-# ImageXar 0.4.3
+# ImageXar 0.4.4
 
-Maintenance update for the first public release.
+Maintenance release including the unpublished 0.4.3 improvements.
 
-- Added "Keep original size" directly to the dimensions menu. Each image retains its own original dimensions while format and quality remain selectable.
-- Built-in and custom presets are identified independently of their pixel dimensions, so HD and a custom 1280 × 720 preset no longer share a selected label.
-- The selected preset is retained on restart. Existing settings remain compatible; old files without a recorded preset identity are not guessed.
-- No changes to the image encoder, original relocation or dependencies.
+- Keep original dimensions directly from the size menu.
+- Distinguish built-in and custom presets with identical pixel dimensions; remember the selected preset.
+- Embed the Xar icon in the Windows executable (seven sizes from 16 to 256 px) and Windows product metadata.
+- Remember the original-relocation switch across restarts. New installations and older settings without this preference default to off.
+- Select and display both destination folders before confirming each relocation batch.
+- Decode the captured source bytes for relocation so export and archive refer to the same input; retain the existing verification and non-overwriting file creation.
 
-Windows x64 portable ZIP. Extract and start ImageXar.exe. Verify SHA256SUMS.txt against the ZIP. Unsigned executable; no telemetry or accounts.
+Portable Windows x64 ZIP. Extract and run ImageXar.exe. The executable is unsigned; verify SHA256SUMS.txt against the ZIP. No accounts, telemetry, installer or background service.

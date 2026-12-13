@@ -1,62 +1,89 @@
 <div align="center">
 
-<img src="assets/readme-banner.svg" alt="ImageXar — Local image processing by RendoXar" width="100%">
+<img src="assets/readme-banner.svg" alt="ImageXar — by RendoXar" width="100%">
 
-**Fast, focused, local image conversion.**
+**Local image conversion, precise resizing and batch export.**
 
-Windows x64 · Rust · GPL-3.0 · DE / EN
+Windows x64 · Rust · GPL-3.0-only
 
-[Downloads](https://github.com/RendoXar/ImageXar/releases) · [Deutsch](README.de.md)
+[Downloads](https://github.com/RendoXar/ImageXar/releases/latest) · [Source](https://github.com/RendoXar/ImageXar) · [Report an issue](https://github.com/RendoXar/ImageXar/issues) · [Deutsch](README.de.md)
 
 </div>
 
-## What ImageXar does
+## Overview
 
-- Import individual images or folders, including drag and drop and optional subfolders.
-- Convert to WebP (lossy or lossless), JPEG and PNG.
-- Resize proportionally, crop to exact dimensions (centered or interactive), pad with a solid background or retain the original size.
-- Choose original dimensions or built-in size presets; save, edit and delete named custom dimension presets. The selected preset is remembered independently of its dimensions.
-- Move and resize a fixed-ratio crop selection directly on the original preview, independently for each image. Unedited images use a centered crop.
-- Compare real encoded previews, dimensions, sizes and compression savings.
-- Export batches locally, with per-file results and cancellation between images.
-- Optionally move originals to a separate folder after a verified export.
+ImageXar is a portable Windows utility for preparing images for websites, digital collections and desktop wallpapers. It performs all image processing locally, without an account, internet connection or separate runtime installation.
 
-No accounts, cloud processing, telemetry, Electron or Node.js.
+## Features
 
-## Getting started
+| Area | Capabilities |
+| --- | --- |
+| Import | Files, folders, drag and drop, optional subfolders |
+| Convert | WebP (lossy or lossless), JPEG, PNG |
+| Resize | Original dimensions, proportional fit, centered crop, interactive crop, padding |
+| Presets | Built-in and named custom dimensions, independent preset selection |
+| Preview | Original and actual encoded output, dimensions, file sizes and savings |
+| Batch export | Shared output configuration, per-file results, cancellation between images |
+| Originals | Optional relocation after verified export and verified original copy |
 
-Download a Windows x64 ZIP from [Releases](https://github.com/RendoXar/ImageXar/releases). Extract it and run `ImageXar.exe`. No Rust installation is needed for the prebuilt executable. The portable executable is unsigned; Windows may show a SmartScreen warning. Check the published SHA-256 checksum before running it.
+Interactive crop selections are independent for each image. Images without a manual selection use the centered crop.
 
-1. Add images.
-2. Select a size preset or set your own dimensions; choose format and quality.
-3. Inspect the preview and select the output folder.
-4. Click **Convert**.
+## Download and use
 
-### Original protection
+1. Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest).
+2. Compare the ZIP with its published SHA-256 checksum, extract the package and run `ImageXar.exe`.
+3. Add images, select dimensions, resize mode, output format and quality.
+4. Choose an output folder, inspect the preview and start conversion.
 
-Moving originals is **off by default every time the application starts**. Enabling it requires a different destination folder and confirmation. Exports and archived originals use exclusive new filenames; conflicts are numbered. Before removing the source, ImageXar verifies the exported image and compares the original copy byte-for-byte. An unsuccessful move is reported separately from the already written export. Do not edit or replace source files concurrently during processing. Original content is preserved, but filesystem timestamps and permissions are not guaranteed to be copied.
+The prebuilt executable requires neither Rust nor an installer. It is not digitally signed; Windows may display a security warning. Only run a package obtained from a trusted source.
 
-Presets, folder selections, language, last-used conversion settings (dimensions, resize mode, format, quality, lossless, upscaling and background) and the recursive import preference are stored locally in `%APPDATA%\RendoXar\ImageXar\settings.json` on Windows. Existing 0.3.0 settings are migrated and the old file removed only after verification. Previews and crop selections stay in memory; no persistent cache, logs, registry entries or background services. Failed settings writes clean their temporary file; stale app-owned temporary files older than 24 hours are cleaned on startup. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications.
+To calculate the checksum in PowerShell:
+
+```powershell
+Get-FileHash .\ImageXar-v0.4.4-Windows-x64.zip -Algorithm SHA256
+```
+
+Replace the filename with that of your downloaded release.
+
+## Original protection
+
+Normal conversion leaves the originals in place. Optional relocation requires a separate original destination, different from the output and the source directory. Since version 0.4.4, the relocation switch is remembered across restarts; it defaults to off for new installations and older preferences. Every relocation batch still requires explicit confirmation.
+
+ImageXar reserves new filenames without overwriting existing files. It checks the export and compares the original copy byte-for-byte before removing the source. If relocation fails, the export is retained and the error is reported. Do not edit or replace source files concurrently. Filesystem timestamps and permissions are not guaranteed to be preserved.
 
 ## Formats and limits
 
-Input: PNG, JPEG, WebP, TIFF, GIF, BMP (first image/frame). Output: WebP, JPEG, PNG, 8 bits per channel. EXIF orientation is applied; source EXIF, XMP and ICC data are not copied. No ICC color management, AVIF or animation export. One output configuration per batch. Maximum source file size 64 MiB, 12,000 pixels per edge and 80 megapixels; up to 1,000 files per batch.
+| | Specification |
+| --- | --- |
+| Input | PNG, JPEG, WebP, TIFF, GIF, BMP (first image/frame) |
+| Output | WebP, JPEG, PNG; 8 bits per channel |
+| Maximum source size | 64 MiB |
+| Maximum dimensions | 12,000 px per edge, 80 megapixels |
+| Batch limit | 1,000 images |
+
+EXIF orientation is applied. Source EXIF, XMP and ICC payloads are not copied. ICC color management, AVIF and animation export are not supported. Keeping original dimensions does not imply a byte-identical or color-managed export.
+
+## Local data and privacy
+
+Settings are stored in `%APPDATA%\RendoXar\ImageXar\settings.json`. This includes presets, selected directories, conversion options, language and the relocation switch. Preview textures and crop selections stay in memory.
+
+No telemetry, accounts, persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](docs/XAR-CLEAN-STORAGE.md).
 
 ## Build from source
 
-Install stable Rust with the Windows MSVC toolchain and Visual Studio C++ Build Tools.
+Requirements: stable Rust with the Windows MSVC toolchain and Visual Studio C++ Build Tools, including the Windows SDK.
 
 ```powershell
 cargo test
 cargo build --release
 ```
 
-Executable: `target/release/imagexar.exe`.
+Executable: `target/release/imagexar.exe`. The [manual Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) runs tests, builds the executable and optionally prepares a draft release with SHA-256 checksums.
 
-The application uses egui/eframe, image, rfd, libwebp through a Rust binding and serde/serde_json for local preferences. The [manual Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) builds and tests the source and can prepare a draft release.
+Built with Rust, egui/eframe, image, libwebp, rfd and serde. Release history and binaries are available under [Releases](https://github.com/RendoXar/ImageXar/releases).
 
-## Status
+## License
 
-**Latest published release: [0.4.2](https://github.com/RendoXar/ImageXar/releases/tag/v0.4.2).** Version 0.4.3 is being prepared with an explicit original-size preset and corrected preset selection. See [Releases](https://github.com/RendoXar/ImageXar/releases) for available downloads.
+ImageXar is free and open-source software under the [GNU General Public License v3.0 only](LICENSE).
 
-GPL-3.0-only · [License](LICENSE) · by RendoXar
+Part of the Xar utility family · **by RendoXar**

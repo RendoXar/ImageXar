@@ -74,7 +74,12 @@ pub fn load(path: &Path) -> Result<(DynamicImage, u64)> {
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return Err("Not a regular image file, or larger than 64 MiB.".into());
     }
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    Ok((decode(reader)?,meta.len()))
+}
+
+/// Apply the same decoder limits and EXIF orientation to disk files and captured originals.
+fn decode<R:std::io::BufRead+std::io::Seek>(mut reader:ImageReader<R>)->Result<DynamicImage>{
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_EDGE);
     limits.max_image_height = Some(MAX_EDGE);
@@ -86,7 +91,7 @@ pub fn load(path: &Path) -> Result<(DynamicImage, u64)> {
     let orientation = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    Ok((image, meta.len()))
+    Ok(image)
 }
 
 /// Normalized center and fraction of the largest crop with the target ratio.
@@ -131,8 +136,7 @@ pub fn transform(source: &DynamicImage, s: &Settings) -> Result<DynamicImage> {
 pub fn transform_with_crop(source: &DynamicImage, s: &Settings, crop:CropSelection) -> Result<DynamicImage> {
     dimensions_ok(source.width(), source.height())?;
     if !(1..=100).contains(&s.quality) { return Err("Quality must be 1–100.".into()); }
-    if s.resize == Resize::Original { return Ok(source.clone()); }
-    dimensions_ok(s.width, s.height)?;
+    if s.resize != Resize::Original { dimensions_ok(s.width, s.height)?; }
     let filter = FilterType::Lanczos3;
     let (w, h) = (source.width(), source.height());
     match s.resize {
@@ -267,8 +271,9 @@ pub fn export_with_crop(path: &Path, output: &Path, archive: Option<&Path>, s: &
     if !archive.is_dir() || !output.is_dir() {
         return Err("Both destinations must be existing directories.".into());
     }
-    if fs::metadata(path)?.len() > MAX_BYTES {
-        return Err("Source exceeds the 64 MiB limit.".into());
+    let meta=fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err("Source is not a regular file or exceeds the 64 MiB limit.".into());
     }
     // On Windows block other writers and renames while exporting and verifying.
     let mut options = OpenOptions::new();
@@ -283,7 +288,9 @@ pub fn export_with_crop(path: &Path, output: &Path, archive: Option<&Path>, s: &
     let mut original = Vec::new();
     (&mut source_file).take(MAX_BYTES + 1).read_to_end(&mut original)?;
     if original.len() as u64 > MAX_BYTES { return Err("Source exceeds the 64 MiB limit.".into()); }
-    let (source, _) = load(path)?;
+    // Export exactly the same bytes that will be archived, not a second read of the path.
+    let reader=ImageReader::new(std::io::Cursor::new(&original)).with_guessed_format()?;
+    let source=decode(reader)?;
     let transformed = transform_with_crop(&source, s,crop)?;
     let bytes = encode(&transformed, s)?;
     let dest = write_new(path, &output, s.format.extension(), &bytes)?;

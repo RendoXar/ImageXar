@@ -41,6 +41,7 @@ pub struct Preferences {
     pub presets: Vec<Preset>,
     pub output: Option<PathBuf>,
     pub archive: Option<PathBuf>,
+    pub move_original: bool,
     pub english: bool,
     pub settings: processing::Settings,
     pub recursive: bool,
@@ -204,12 +205,14 @@ mod tests {
         let legacy=root.join("ImageXar").join("settings.json");
         let old=Preferences::parse(br#"{"presets":[{"name":"Cover","width":800,"height":1200}],"english":true}"#).unwrap();
         assert_eq!(old.settings,Settings::default());
+        assert!(!old.move_original);
         let mut prefs=old;
         prefs.settings=Settings{width:960,height:499,resize:Resize::Manual,format:Format::Jpeg,
             quality:73,lossless:true,upscale:true,background:[13,22,33]};
         prefs.recursive=true;
         prefs.output=Some(root.join("exports"));
         prefs.archive=Some(root.join("originals"));
+        prefs.move_original=true;
         prefs.save_to(&path).unwrap();
         prefs.settings.quality=81;
         prefs.save_to(&path).unwrap();
@@ -218,6 +221,11 @@ mod tests {
         assert!(restored.recursive && restored.english);
         assert_eq!(restored.output,prefs.output);
         assert_eq!(restored.archive,prefs.archive);
+        assert!(restored.move_original);
+        let mut disabled=restored.clone();
+        disabled.move_original=false;
+        disabled.save_to(&path).unwrap();
+        assert!(!Preferences::parse(&fs::read(&path).unwrap()).unwrap().move_original);
         assert_eq!(restored.presets[0].name,"Cover");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(),1);
         fs::remove_dir_all(root).unwrap();

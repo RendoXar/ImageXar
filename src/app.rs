@@ -110,7 +110,8 @@ impl Default for ImageXar {
             banner: None, thumbs: HashMap::new(), thumb_receiver: None, thumb_next: None,
             preview_requested: false, preview_due: None, zoom: None,
             selected_preset:prefs.selected_preset.clone(),
-            prefs, move_original: false, preset_name: String::new(), edit_preset: None,
+            move_original:prefs.move_original,
+            prefs, preset_name: String::new(), edit_preset: None,
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
             preferences_unsaved: false,
@@ -207,6 +208,7 @@ impl ImageXar {
         self.prefs.english = self.language == Language::English;
         self.prefs.settings = self.settings.clone();
         self.prefs.recursive = self.recursive;
+        self.prefs.move_original = self.move_original;
         self.prefs.selected_preset = self.selected_preset.clone();
         match self.prefs.save(){
             Ok(())=>self.preferences_unsaved=false,
@@ -219,7 +221,7 @@ impl ImageXar {
 
     fn conversion_preferences_changed(&self)->bool{
         self.prefs.settings!=self.settings || self.prefs.recursive!=self.recursive
-            || self.prefs.selected_preset!=self.selected_preset
+            || self.prefs.selected_preset!=self.selected_preset || self.prefs.move_original!=self.move_original
     }
 
     fn choose_archive(&mut self) -> bool {
@@ -278,17 +280,29 @@ impl ImageXar {
         });
     }
 
+    // Choose all destinations before asking for consent to relocate originals.
+    fn request_batch(&mut self, ctx:&egui::Context){
+        if self.busy() || self.files.is_empty(){return;}
+        if self.output.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_output(){return;}
+        if self.move_original{
+            if self.prefs.archive.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_archive(){return;}
+            self.confirm_move=true;
+        }else{self.start_batch(ctx);}
+    }
+
     fn start_batch(&mut self, ctx: &egui::Context) {
         if self.busy() || self.files.is_empty() { return; }
-        if self.output.as_ref().is_none_or(|p| !p.is_dir()) && !self.choose_output() { return; }
         let Some(output) = self.output.clone() else { return };
         if !output.is_dir() {
             self.set_status(self.language.t("Zielordner nicht verfügbar.","Output folder unavailable."),true);
             return;
         }
         let archive = if self.move_original {
-            if self.prefs.archive.as_ref().is_none_or(|p| !p.is_dir()) && !self.choose_archive() {return;}
             let Some(archive) = self.prefs.archive.clone() else {return;};
+            if !archive.is_dir(){
+                self.set_status(self.language.t("Originalordner nicht verfügbar.","Original destination unavailable."),true);
+                return;
+            }
             if archive.canonicalize().ok() == output.canonicalize().ok() {
                 self.set_status(self.language.t("Ausgabe und Originale benötigen unterschiedliche Ordner.","Output and originals need different folders."),true);
                 return;
@@ -368,7 +382,7 @@ impl ImageXar {
                     self.results.push((name, error));
                     if let Some(path)=moved {
                         self.files.retain(|p|p!=&path);
-                        self.thumbs.remove(&path);self.crops.remove(&path);self.crop_dirty=false;
+                        self.thumbs.remove(&path);self.crops.remove(&path);
                         self.selected=if self.files.is_empty(){None}else{Some(0)};
                         self.preview=None;self.zoom=None;self.crop_dirty=false;self.preview_requested=false;
                     }
@@ -785,7 +799,7 @@ impl ImageXar {
                 .color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 if ui.add_enabled(!busy && !self.files.is_empty() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset,theme::primary(l.t("Konvertieren","Convert"))).clicked(){
-                    if self.move_original {self.confirm_move=true;}else{self.start_batch(ctx);}
+                    self.request_batch(ctx);
                 }
                 if ui.add_enabled(busy && self.progress.1>0,egui::Button::new(l.t("Abbrechen","Cancel")).min_size(egui::vec2(108.0,36.0))).clicked(){
                     self.cancel.store(true,Ordering::Relaxed);
@@ -989,7 +1003,9 @@ impl eframe::App for ImageXar {
             egui::Window::new(l.t("Originale verschieben?","Move originals?")).open(&mut open)
                 .collapsible(false).resizable(false).show(ctx,|ui|{
                 ui.label(l.t("Nach erfolgreichem Export werden Originale in den gewählten Ordner verschoben. Die Quelldateien verschwinden aus ihrem bisherigen Ordner.","After successful export, originals are moved to the selected folder and removed from their former location."));
-                if let Some(p)=&self.prefs.archive {ui.label(p.display().to_string());}
+                ui.label(format!("{} {}",self.files.len(),l.t("Bilder","images")));
+                if let Some(p)=&self.output {ui.label(format!("{}: {}",l.t("Ausgabe","Output"),p.display()));}
+                if let Some(p)=&self.prefs.archive {ui.label(format!("{}: {}",l.t("Originale","Originals"),p.display()));}
                 ui.horizontal(|ui|{
                     if ui.add(theme::primary(l.t("Exportieren & verschieben","Export & move"))).clicked(){confirm=true;}
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_move=false;}
@@ -1002,7 +1018,7 @@ impl eframe::App for ImageXar {
             let l=self.language;let mut open=true;let mut reset=false;
             egui::Window::new(l.t("Lokale Einstellungen entfernen?","Remove local settings?")).open(&mut open)
                 .collapsible(false).resizable(false).show(ctx,|ui|{
-                    ui.label(l.t("Löscht ImageXar-Vorlagen, Ordnerwahl, Sprache und Konvertierungseinstellungen. Bilder bleiben erhalten.","Deletes ImageXar presets, folder choices, language and conversion settings. Images are not touched."));
+                    ui.label(l.t("Löscht ImageXar-Vorlagen, Ordnerwahl, Sprache und Konvertierungseinstellungen einschließlich der Verschiebeoption. Bilder bleiben erhalten.","Deletes ImageXar presets, folder choices, language and conversion settings including the move option. Images are not touched."));
                     ui.horizontal(|ui|{
                         if ui.button(l.t("Einstellungen entfernen","Remove settings")).clicked(){reset=true;}
                         if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_reset=false;}

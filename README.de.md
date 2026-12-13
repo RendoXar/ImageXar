@@ -1,37 +1,89 @@
-<div align="center"><img src="assets/readme-banner.svg" alt="ImageXar" width="100%"></div>
+<div align="center">
 
-# ImageXar
+<img src="assets/readme-banner.svg" alt="ImageXar — by RendoXar" width="100%">
 
-**Bilder lokal konvertieren und skalieren.** Rust · Windows x64 · GPL-3.0 · Deutsch / Englisch.
+**Lokale Bildkonvertierung, präzise Größenanpassung und Stapelverarbeitung.**
 
-Dateien und Ordner importieren, WebP/JPEG/PNG erzeugen, proportional skalieren, zentriert oder interaktiv zuschneiden oder auffüllen. Originalabmessungen behalten oder eine Standardvorlage wählen. Eigene Abmessungsvorlagen speichern, bearbeiten und löschen; die gewählte Vorlage wird unabhängig von ihren Pixelmaßen gespeichert. Individuellen Ausschnitt je Bild direkt in der Originalvorschau verschieben und skalieren. Nicht bearbeitete Bilder verwenden den zentrierten Ausschnitt. Echte Ausgabevorschau, Größenvergleich, Stapelverarbeitung und optionale Originalverschiebung.
+Windows x64 · Rust · GPL-3.0-only
 
-## Start
+[Downloads](https://github.com/RendoXar/ImageXar/releases/latest) · [Quellcode](https://github.com/RendoXar/ImageXar) · [Fehler melden](https://github.com/RendoXar/ImageXar/issues) · [English](README.md)
 
-Das Windows-ZIP unter [Releases](https://github.com/RendoXar/ImageXar/releases) herunterladen, entpacken und `ImageXar.exe` starten. Die EXE ist nicht digital signiert; Windows kann deshalb SmartScreen anzeigen. Vor dem Start die veröffentlichte SHA-256-Prüfsumme vergleichen.
+</div>
 
-1. Bilder hinzufügen.
-2. Abmessungen, Format und Qualität wählen.
-3. Vorschau ansehen und Zielordner festlegen.
-4. Konvertieren.
+## Überblick
 
-**Originalverschiebung ist bei jedem Programmstart deaktiviert.** Nach ausdrücklicher Aktivierung und Bestätigung wird das Original erst nach erfolgreichem, geprüftem Export und bytegenau geprüfter Kopie entfernt. Namenskonflikte werden nummeriert, vorhandene Dateien nie ersetzt. Bei einem Verschiebefehler bleibt der erzeugte Export erhalten. Quelldateien während der Verarbeitung nicht anderweitig bearbeiten oder ersetzen. Dateisystem-Zeitstempel und Rechte werden beim Kopieren nicht garantiert übernommen.
+ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern für Webseiten, digitale Sammlungen und Desktophintergründe. Die Verarbeitung erfolgt vollständig lokal – ohne Benutzerkonto, Internetverbindung oder separat installierte Laufzeitumgebung.
 
-Vorlagen, Ordner, Sprache, zuletzt verwendete Konvertierungseinstellungen (Abmessungen, Größenanpassung, Format, Qualität, Verlustfreiheit, Hochskalierung und Hintergrundfarbe) sowie die Unterordneroption werden unter `%APPDATA%\RendoXar\ImageXar\settings.json` gespeichert. Bisherige Einstellungen werden übernommen und erst nach Prüfung am alten Ort entfernt. Keine dauerhaften Caches, Protokolle, Registry-Einträge oder Hintergrunddienste. Vorschauen und Ausschnitte bleiben im RAM. Fehlgeschlagene Einstellungs-Schreibvorgänge räumen ihre temporäre Datei auf; eindeutig zugehörige temporäre Dateien älter als 24 Stunden werden beim Start entfernt. Über „Lokale Einstellungen entfernen“ lassen sich ausschließlich ImageXar-Einstellungen löschen; Bilder bleiben unberührt.
+## Funktionen
 
-Eingabe: PNG, JPEG, WebP, TIFF, GIF, BMP (erstes Bild). Ausgabe: WebP/JPEG/PNG, 8 Bit. EXIF-Ausrichtung wird berücksichtigt, Quellmetadaten werden nicht übernommen. Keine ICC-Farbverwaltung, AVIF- oder Animationsexporte. Maximal 64 MiB, 12.000 px je Seite, 80 MP und 1.000 Dateien.
+| Bereich | Möglichkeiten |
+| --- | --- |
+| Import | Dateien, Ordner, Drag-and-drop, optionale Unterordner |
+| Konvertierung | WebP (verlustbehaftet oder verlustfrei), JPEG, PNG |
+| Größenanpassung | Originalabmessungen, proportionales Einpassen, zentrierter oder interaktiver Zuschnitt, Auffüllen |
+| Vorlagen | Standardgrößen, eigene benannte Abmessungen, eindeutige Vorlagenauswahl |
+| Vorschau | Original und tatsächlich kodierte Ausgabe, Abmessungen, Dateigrößen und Ersparnis |
+| Stapelverarbeitung | Gemeinsame Ausgabekonfiguration, Ergebnisse je Datei, Abbruch zwischen Bildern |
+| Originale | Optionale Verschiebung nach geprüftem Export und geprüfter Originalkopie |
 
-## Quellcode bauen
+Interaktive Bildausschnitte sind je Bild unabhängig. Ohne manuelle Auswahl wird ein zentrierter Ausschnitt verwendet.
 
-Rust stable (MSVC) und Visual Studio C++ Build Tools:
+## Download und Bedienung
+
+1. Windows-x64-ZIP aus dem [aktuellen Release](https://github.com/RendoXar/ImageXar/releases/latest) herunterladen.
+2. ZIP mit der veröffentlichten SHA-256-Prüfsumme vergleichen, entpacken und `ImageXar.exe` starten.
+3. Bilder hinzufügen, Abmessungen, Größenanpassung, Ausgabeformat und Qualität wählen.
+4. Zielordner festlegen, Vorschau prüfen und Konvertierung starten.
+
+Die fertige EXE benötigt weder Rust noch einen Installer. Sie ist nicht digital signiert; Windows kann deshalb eine Sicherheitswarnung anzeigen. Nur Pakete aus vertrauenswürdigen Quellen ausführen.
+
+Prüfsumme mit PowerShell ermitteln:
+
+```powershell
+Get-FileHash .\ImageXar-v0.4.4-Windows-x64.zip -Algorithm SHA256
+```
+
+Den Dateinamen gegebenenfalls an das heruntergeladene Release anpassen.
+
+## Schutz der Originale
+
+Bei normaler Konvertierung bleiben die Originale an ihrem bisherigen Ort. Die optionale Verschiebung benötigt einen separaten Originalordner, der weder Ausgabe- noch Quellordner sein darf. Seit Version 0.4.4 wird die Verschiebeoption dauerhaft gespeichert. Bei Neuinstallationen und älteren Einstellungen ist sie zunächst deaktiviert. Jeder Stapel mit Originalverschiebung erfordert weiterhin eine ausdrückliche Bestätigung.
+
+ImageXar legt neue Dateinamen an, ohne vorhandene Dateien zu überschreiben. Vor dem Entfernen der Quelle werden der Export und die Originalkopie bytegenau geprüft. Bei einem Verschiebefehler bleibt der Export erhalten und der Fehler wird gemeldet. Quelldateien während der Verarbeitung nicht anderweitig bearbeiten oder ersetzen. Dateisystem-Zeitstempel und Berechtigungen werden nicht garantiert übernommen.
+
+## Formate und Grenzen
+
+| | Spezifikation |
+| --- | --- |
+| Eingabe | PNG, JPEG, WebP, TIFF, GIF, BMP (erstes Bild/Frame) |
+| Ausgabe | WebP, JPEG, PNG; 8 Bit pro Kanal |
+| Maximale Quelldateigröße | 64 MiB |
+| Maximale Abmessungen | 12.000 px je Seite, 80 Megapixel |
+| Stapelgröße | 1.000 Bilder |
+
+EXIF-Ausrichtung wird berücksichtigt. EXIF-, XMP- und ICC-Daten der Quelle werden nicht übernommen. ICC-Farbmanagement, AVIF- und Animationsexporte werden nicht unterstützt. Originalabmessungen bedeuten keine byteidentische oder farbverwaltete Ausgabe.
+
+## Lokale Daten und Datenschutz
+
+Einstellungen werden unter `%APPDATA%\RendoXar\ImageXar\settings.json` gespeichert. Dazu gehören Vorlagen, Ordnerwahl, Konvertierungsoptionen, Sprache und die Verschiebeoption. Vorschauen und Bildausschnitte bleiben im Arbeitsspeicher.
+
+Keine Telemetrie, Benutzerkonten, dauerhaften Vorschaucaches, anwendungseigenen Registry-Einträge, Hintergrunddienste oder permanenten Protokolle. Der ausdrückliche Einstellungsreset entfernt ImageXar-Einstellungen, nicht Bilder oder andere Xar-Anwendungen. Siehe [Xar Clean Storage Standard](docs/XAR-CLEAN-STORAGE.md).
+
+## Aus dem Quellcode bauen
+
+Voraussetzungen: Rust stable mit Windows-MSVC-Toolchain und Visual Studio C++ Build Tools einschließlich Windows SDK.
 
 ```powershell
 cargo test
 cargo build --release
 ```
 
-Kein Electron, Node.js, Cloud-Dienst oder Telemetrie.
+Programmdatei: `target/release/imagexar.exe`. Der [manuelle Windows-Workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) führt Tests aus, baut die EXE und erstellt optional einen Release-Entwurf mit SHA-256-Prüfsummen.
 
-**Letzte veröffentlichte Version: [0.4.2](https://github.com/RendoXar/ImageXar/releases/tag/v0.4.2).** Version 0.4.3 wird mit einer expliziten Originalgrößenvorlage und korrigierter Vorlagenauswahl vorbereitet. Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases).
+Entwickelt mit Rust, egui/eframe, image, libwebp, rfd und serde. Versionshistorie und Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases).
 
-[English README](README.md) · [Lizenz](LICENSE) · by RendoXar
+## Lizenz
+
+ImageXar ist freie Open-Source-Software unter der [GNU General Public License v3.0 only](LICENSE).
+
+Teil der Xar-Werkzeugfamilie · **by RendoXar**
