@@ -71,6 +71,9 @@ pub struct Preferences {
     pub profiles_migrated: bool,
     pub quick_disabled: bool,
     pub quick_suffix: String,
+    // None marks settings written before the separate export modes existed.
+    pub multi_mode: Option<bool>,
+    pub single_profile: Option<usize>,
 }
 
 fn config_root() -> Result<PathBuf> {
@@ -113,6 +116,33 @@ fn clean_stale(directory:&std::path::Path) -> Result<()> {
 }
 
 impl Preferences {
+    pub fn multiple_keys(&self)->Vec<Option<usize>>{
+        let mut keys=Vec::new();
+        if !self.quick_disabled{keys.push(None);}
+        keys.extend(self.profiles.iter().enumerate().filter(|(_,p)|p.enabled).map(|(i,_)|Some(i)));
+        keys
+    }
+    pub fn initialize_export_mode(&mut self){
+        if self.multi_mode.is_none(){
+            let keys=self.multiple_keys();
+            self.multi_mode=Some(keys.len()!=1);
+            self.single_profile=keys.first().copied().flatten();
+        }
+        if self.single_profile.is_some_and(|i|i>=self.profiles.len()){self.single_profile=None;}
+    }
+    pub fn export_keys(&self)->Vec<Option<usize>>{
+        if self.multi_mode.unwrap_or(true){self.multiple_keys()}
+        else{vec![self.single_profile.filter(|&i|i<self.profiles.len())]}
+    }
+    pub fn remove_profile(&mut self,index:usize){
+        if index>=self.profiles.len(){return;}
+        self.profiles.remove(index);
+        self.single_profile=match self.single_profile{
+            Some(i) if i==index=>None,
+            Some(i) if i>index=>Some(i-1),
+            other=>other
+        };
+    }
     fn path() -> Result<PathBuf> {
         Ok(config_root()?.join("RendoXar").join("ImageXar").join("settings.json"))
     }
@@ -146,6 +176,7 @@ impl Preferences {
         }
         for p in &prefs.profiles {validate_profile(p)?;}
         processing::validate_suffix(&prefs.quick_suffix)?;
+        prefs.initialize_export_mode();
         Ok(prefs)
     }
     pub fn load() -> Result<Self> {
@@ -217,6 +248,36 @@ pub fn validate(p: &Preset) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_and_multiple_modes_preserve_independent_selections(){
+        let mut p=Preferences::parse(br#"{"profiles_migrated":true,"quick_disabled":true,"profiles":[{"name":"Cover","enabled":true},{"name":"Card","enabled":true},{"name":"Other"}]}"#).unwrap();
+        assert_eq!(p.multi_mode,Some(true));
+        assert_eq!(p.export_keys(),vec![Some(0),Some(1)]);
+        p.multi_mode=Some(false);p.single_profile=Some(2);
+        assert_eq!(p.export_keys(),vec![Some(2)]);
+        let mut restored=Preferences::parse(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(restored.export_keys(),vec![Some(2)]);
+        restored.multi_mode=Some(true);
+        assert_eq!(restored.export_keys(),vec![Some(0),Some(1)]);
+        restored.remove_profile(0);
+        restored.multi_mode=Some(false);
+        assert_eq!(restored.export_keys(),vec![Some(1)]);
+        restored.remove_profile(1);
+        assert_eq!(restored.export_keys(),vec![None]);
+        restored.multi_mode=Some(true);
+        assert_eq!(restored.export_keys(),vec![Some(0)]);
+    }
+    #[test]
+    fn legacy_export_mode_preserves_exact_active_outputs(){
+        let a=Preferences::parse(br#"{"profiles_migrated":true,"quick_disabled":true,"profiles":[{"name":"Cover","enabled":true}]}"#).unwrap();
+        assert_eq!(a.multi_mode,Some(false));assert_eq!(a.export_keys(),vec![Some(0)]);
+        let b=Preferences::parse(br#"{"profiles_migrated":true,"quick_disabled":true}"#).unwrap();
+        assert_eq!(b.multi_mode,Some(true));assert!(b.export_keys().is_empty());
+        let c=Preferences::parse(b"{}").unwrap();
+        assert_eq!(c.multi_mode,Some(false));assert_eq!(c.export_keys(),vec![None]);
+        let d=Preferences::parse(br#"{"multi_mode":false,"single_profile":99}"#).unwrap();
+        assert_eq!(d.export_keys(),vec![None]);
+    }
     #[test]
     fn dimension_presets_migrate_without_enabling_extra_outputs() {
         let old=Preferences::parse(br#"{"presets":[{"name":"Cover","width":800,"height":1200}],"settings":{"quality":75},"move_original":true}"#).unwrap();

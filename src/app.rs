@@ -21,6 +21,9 @@ const MAX_FILES: usize = 1000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Language { German, English }
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum OutputTab { Export, Profiles, Folders }
+
 impl Language {
     fn t<'a>(self, de: &'a str, en: &'a str) -> &'a str {
         match self { Self::German => de, Self::English => en }
@@ -88,6 +91,8 @@ pub struct ImageXar {
     edit_preset: Option<usize>,
     editing_quick: bool,
     preview_profile: Option<usize>,
+    output_tab: OutputTab,
+    manage_profile: Option<usize>,
     profile_error: String,
     preset_dialog: bool,
     confirm_move: bool,
@@ -109,7 +114,8 @@ impl Default for ImageXar {
         };
         let status_error = !status.is_empty();
         prefs.profiles_migrated=true;
-        let preview_profile=if prefs.quick_disabled{prefs.profiles.iter().position(|p|p.enabled)}else{None};
+        prefs.initialize_export_mode();
+        let preview_profile=prefs.export_keys().first().copied().flatten();
         Self {
             language: if prefs.english {Language::English} else {Language::German}, files: Vec::new(), selected: None,
             output: prefs.output.clone(), settings: prefs.settings.clone(), recursive: prefs.recursive,
@@ -119,7 +125,7 @@ impl Default for ImageXar {
             preview_requested: false, preview_due: None, zoom: None,
             selected_preset:prefs.selected_preset.clone(),
             move_original:prefs.move_original,
-            prefs, draft:OutputProfile::default(), edit_preset: None, editing_quick:false, preview_profile, profile_error:String::new(),
+            prefs, draft:OutputProfile::default(), edit_preset: None, editing_quick:false, preview_profile, output_tab:OutputTab::Export,manage_profile:None,profile_error:String::new(),
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
             preferences_unsaved: false,
@@ -292,22 +298,26 @@ impl ImageXar {
     fn preview_settings(&self)->&Settings {
         self.preview_profile.and_then(|i|self.prefs.profiles.get(i)).map(|p|&p.settings).unwrap_or(&self.settings)
     }
-    fn preview_name(&self)->String {
-        self.preview_profile.and_then(|i|self.prefs.profiles.get(i)).map(|p|p.name.clone())
-            .unwrap_or_else(||self.language.t("Direktausgabe","Quick output").into())
-    }
     fn select_preview(&mut self,index:Option<usize>){
         if self.preview_profile!=index{self.preview_profile=index;self.queue_preview();}
     }
-    fn active_count(&self)->usize{
-        (!self.prefs.quick_disabled as usize)+self.prefs.profiles.iter().filter(|p|p.enabled).count()
+    fn profile_name(&self,key:Option<usize>)->String{
+        key.and_then(|i|self.prefs.profiles.get(i)).map(|p|p.name.clone())
+            .unwrap_or_else(||self.language.t("Individuelle Ausgabe","Quick output").into())
     }
+    fn sync_preview_selection(&mut self){
+        let keys=self.prefs.export_keys();
+        if !keys.contains(&self.preview_profile){self.select_preview(keys.first().copied().flatten());}
+        if keys.is_empty(){self.queue_preview();}
+    }
+    fn active_count(&self)->usize{self.prefs.export_keys().len()}
     fn active_outputs(&self)->Vec<(Option<usize>,OutputProfile)>{
-        let mut out=Vec::new();
-        if !self.prefs.quick_disabled{out.push((None,OutputProfile{name:self.language.t("Direktausgabe","Quick output").into(),
-            settings:self.settings.clone(),output:None,suffix:self.prefs.quick_suffix.clone(),enabled:true}));}
-        out.extend(self.prefs.profiles.iter().enumerate().filter(|(_,p)|p.enabled).map(|(i,p)|(Some(i),p.clone())));
-        out
+        self.prefs.export_keys().into_iter().map(|key|{
+            let profile=if let Some(i)=key{self.prefs.profiles[i].clone()}
+                else{OutputProfile{name:self.profile_name(None),settings:self.settings.clone(),
+                    output:None,suffix:self.prefs.quick_suffix.clone(),enabled:true}};
+            (key,profile)
+        }).collect()
     }
     fn request_batch(&mut self, ctx:&egui::Context){
         if self.busy() || self.files.is_empty() || self.active_count()==0{return;}
@@ -560,54 +570,107 @@ impl ImageXar {
         let l=self.language;
         theme::section(ui,"sliders",l.t("Ausgabe","Output"));ui.separator();
         ui.add_enabled_ui(!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings,|ui|{
-            ui.horizontal(|ui|{
-                ui.label(RichText::new(l.t("Ausgabeprofile","Output profiles")).strong());
-                if ui.add_enabled(self.prefs.profiles.len()<preferences::MAX_PROFILES,egui::Button::new(l.t("+ Profil","+ Profile"))).on_hover_text(l.t("Neues Profil","New profile")).clicked(){self.open_profile(None,false);}
-            });
-            let reserve=if self.move_original{210.0}else{162.0};
-            egui::ScrollArea::vertical().id_salt("profile-list").max_height((ui.available_height()-reserve).max(70.0))
-                .auto_shrink([false,true]).show(ui,|ui|{
-                let mut quick=!self.prefs.quick_disabled;
-                if ui.checkbox(&mut quick,l.t("Direktausgabe","Quick output")).changed(){
-                    self.prefs.quick_disabled=!quick;if quick{self.select_preview(None);}self.save_preferences();
-                }
-                ui.label(RichText::new(settings_summary(l,&self.settings)).small().color(theme::MUTED));
-                ui.horizontal(|ui|{
-                    if ui.selectable_label(self.preview_profile.is_none(),l.t("Vorschau","Preview")).clicked(){self.select_preview(None);}
-                    if ui.button(l.t("Bearbeiten","Edit")).clicked(){self.open_profile(None,true);}
+            ui.scope(|ui|{
+                ui.spacing_mut().item_spacing.y=6.0;
+                ui.spacing_mut().interact_size.y=26.0;
+                ui.columns(3,|cols|{
+                    for (col,(tab,label)) in cols.iter_mut().zip([
+                        (OutputTab::Export,l.t("Export","Export")),
+                        (OutputTab::Profiles,l.t("Profile","Profiles")),
+                        (OutputTab::Folders,l.t("Ordner","Folders"))]){
+                        if col.add_sized([col.available_width(),30.0],egui::Button::new(label).selected(self.output_tab==tab)).clicked(){self.output_tab=tab;}
+                    }
                 });
                 ui.separator();
-                for i in 0..self.prefs.profiles.len(){
-                    let p=self.prefs.profiles[i].clone();
-                    let mut enabled=p.enabled;
-                    if ui.checkbox(&mut enabled,&p.name).changed(){
-                        self.prefs.profiles[i].enabled=enabled;
-                        if enabled{self.select_preview(Some(i));}
-                        self.save_preferences();
-                    }
-                    ui.label(RichText::new(settings_summary(l,&p.settings)).small().color(theme::MUTED));
-                    let target=p.output.as_ref().or(self.output.as_ref()).map(|d|d.display().to_string()).unwrap_or_else(||l.t("Standardordner","Default folder").into());
-                    ui.add(egui::Label::new(RichText::new(&target).small().color(theme::MUTED)).truncate()).on_hover_text(&target);
-                    ui.horizontal(|ui|{
-                        if ui.selectable_label(self.preview_profile==Some(i),l.t("Vorschau","Preview")).clicked(){self.select_preview(Some(i));}
-                        if ui.button(l.t("Bearbeiten","Edit")).clicked(){self.open_profile(Some(i),false);}
-                    });
-                    ui.separator();
+                match self.output_tab{
+                    OutputTab::Export=>self.export_menu(ui),
+                    OutputTab::Profiles=>self.profiles_menu(ui),
+                    OutputTab::Folders=>self.folders_menu(ui),
                 }
             });
-            ui.separator();
-            ui.label(RichText::new(l.t("Standard-Zielordner","Default output folder")).strong());
-            let target=self.output.as_ref().map(|d|d.display().to_string()).unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").into());
-            if ui.add_sized([ui.available_width(),32.0],egui::Button::new(&target).truncate()).on_hover_text(&target).clicked(){self.choose_output();}
-            ui.checkbox(&mut self.move_original,l.t("Originale verschieben","Move originals"));
-            if self.move_original{
-                let target=self.prefs.archive.as_ref().map(|d|d.display().to_string()).unwrap_or_else(||l.t("Originalordner wählen …","Choose originals folder …").into());
-                if ui.add_sized([ui.available_width(),32.0],egui::Button::new(&target).truncate()).on_hover_text(&target).clicked(){self.choose_archive();}
-                ui.label(RichText::new(l.t("Erst nach allen erfolgreichen Ausgaben.","Only after all outputs succeed.")).small().color(theme::MUTED));
-            }
-            ui.separator();
-            ui.label(RichText::new(format!("{} {}",self.active_count(),l.t("Ausgaben pro Original","outputs per original"))).strong().color(theme::CYAN));
         });
+    }
+
+    fn export_menu(&mut self,ui:&mut egui::Ui){
+        let l=self.language;
+        ui.label(RichText::new(l.t("Verarbeitungsmodus","Export mode")).strong());
+        let mut multi=self.prefs.multi_mode.unwrap_or(false);
+        let before=multi;
+        ui.radio_value(&mut multi,false,l.t("Einzelausgabe","Single output"));
+        ui.radio_value(&mut multi,true,l.t("Mehrfachausgabe","Multiple outputs"));
+        if before!=multi{self.prefs.multi_mode=Some(multi);self.sync_preview_selection();self.save_preferences();}
+        ui.separator();
+        ui.label(RichText::new(l.t("Ausgabeprofil","Output profile")).strong());
+        if multi{
+            // The profile list alone scrolls. Leave room for archive and summary.
+            let height=(ui.available_height()-132.0).clamp(54.0,230.0);
+            let mut changed=false;
+            egui::ScrollArea::vertical().id_salt("export-selection").max_height(height).auto_shrink([false,true]).show(ui,|ui|{
+                let mut quick=!self.prefs.quick_disabled;
+                if ui.checkbox(&mut quick,l.t("Individuelle Ausgabe","Quick output")).changed(){self.prefs.quick_disabled=!quick;changed=true;}
+                for p in &mut self.prefs.profiles{
+                    if ui.checkbox(&mut p.enabled,&p.name).changed(){changed=true;}
+                }
+            });
+            if changed{self.sync_preview_selection();self.save_preferences();}
+        }else{
+            let mut key=self.prefs.single_profile;
+            egui::ComboBox::from_id_salt("single-export-profile").width(ui.available_width())
+                .selected_text(self.profile_name(key)).show_ui(ui,|ui|{
+                    ui.selectable_value(&mut key,None,l.t("Individuelle Ausgabe","Quick output"));
+                    for (i,p) in self.prefs.profiles.iter().enumerate(){ui.selectable_value(&mut key,Some(i),&p.name);}
+                });
+            if key!=self.prefs.single_profile{self.prefs.single_profile=key;self.sync_preview_selection();self.save_preferences();}
+            if key.is_none(){
+                if ui.button(l.t("Ausgabe anpassen","Customize output")).clicked(){self.open_profile(None,true);}
+            }
+        }
+        ui.separator();
+        if ui.checkbox(&mut self.move_original,l.t("Originale archivieren","Archive originals")).changed(){self.save_preferences();}
+        ui.separator();
+        ui.label(RichText::new(l.t("Auftragsübersicht","Job summary")).strong());
+        ui.horizontal(|ui|{
+            ui.label(l.t("Ausgaben je Bild","Outputs per image"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                ui.label(RichText::new(self.active_count().to_string()).strong().color(theme::CYAN));
+            });
+        });
+        ui.horizontal(|ui|{
+            ui.label(l.t("Originale","Originals"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                ui.label(RichText::new(if self.move_original{l.t("Verschieben","Move")}else{l.t("Behalten","Keep")}).small().color(theme::MUTED));
+            });
+        });
+    }
+
+    fn profiles_menu(&mut self,ui:&mut egui::Ui){
+        let l=self.language;
+        ui.label(RichText::new(l.t("Ausgabeprofile verwalten","Manage output profiles")).strong());
+        let height=(ui.available_height()-90.0).max(64.0);
+        egui::ScrollArea::vertical().id_salt("manage-profile-list").max_height(height).auto_shrink([false,true]).show(ui,|ui|{
+            let quick=l.t("Individuelle Ausgabe","Quick output");
+            if ui.add_sized([ui.available_width(),26.0],egui::Button::new(quick).selected(self.manage_profile.is_none()).truncate()).clicked(){self.manage_profile=None;}
+            ui.label(RichText::new(settings_summary(l,&self.settings)).small().color(theme::MUTED));
+            ui.separator();
+            for (i,p) in self.prefs.profiles.iter().enumerate(){
+                if ui.add_sized([ui.available_width(),26.0],egui::Button::new(&p.name).selected(self.manage_profile==Some(i)).truncate()).on_hover_text(&p.name).clicked(){self.manage_profile=Some(i);}
+                ui.label(RichText::new(settings_summary(l,&p.settings)).small().color(theme::MUTED));
+                ui.separator();
+            }
+        });
+        if ui.add_sized([ui.available_width(),30.0],egui::Button::new(l.t("Auswahl bearbeiten","Edit selection"))).clicked(){self.open_profile(self.manage_profile,self.manage_profile.is_none());}
+        if ui.add_enabled(self.prefs.profiles.len()<preferences::MAX_PROFILES,egui::Button::new(l.t("+ Neues Profil","+ New profile")).min_size(egui::vec2(ui.available_width(),30.0))).clicked(){self.open_profile(None,false);}
+    }
+
+    fn folders_menu(&mut self,ui:&mut egui::Ui){
+        let l=self.language;
+        ui.label(RichText::new(l.t("Standard-Zielordner","Default output folder")).strong());
+        if folder_button(ui,self.output.as_deref(),l){self.choose_output();}
+        ui.separator();
+        ui.label(RichText::new(l.t("Originalordner","Originals folder")).strong());
+        if folder_button(ui,self.prefs.archive.as_deref(),l){self.choose_archive();}
+        ui.separator();
+        ui.label(RichText::new(l.t("Individuelle Zielordner werden im jeweiligen Ausgabeprofil festgelegt.","Individual destinations are set in each output profile.")).small().color(theme::MUTED));
     }
 
     fn preset_window(&mut self,ctx:&egui::Context){
@@ -659,8 +722,8 @@ impl ImageXar {
                     ui.horizontal(|ui|{ui.label(l.t("Hintergrund","Background"));ui.color_edit_button_srgb(&mut s.background);});
                 }
                 ui.separator();ui.label(RichText::new(l.t("Zielordner","Output folder")).strong());
-                let target=self.draft.output.as_ref().map(|d|d.display().to_string()).unwrap_or_else(||l.t("Standard-Zielordner verwenden","Use default output folder").into());
-                if ui.add_sized([ui.available_width(),32.0],egui::Button::new(&target).truncate()).on_hover_text(&target).clicked(){
+                if !self.editing_quick&&self.draft.output.is_none(){ui.label(RichText::new(l.t("Verwendet den Standard-Zielordner.","Uses the default output folder.")).small().color(theme::MUTED));}
+                if folder_button(ui,self.draft.output.as_deref(),l){
                     if let Some(dir)=rfd::FileDialog::new().pick_folder(){self.draft.output=Some(dir);}
                 }
                 if !self.editing_quick && self.draft.output.is_some() && ui.button(l.t("Standardordner verwenden","Use default folder")).clicked(){self.draft.output=None;}
@@ -687,22 +750,22 @@ impl ImageXar {
                     if self.settings!=self.draft.settings{self.crops.retain(|(_,i),_|i.is_some());}
                     self.settings=self.draft.settings.clone();self.output=self.draft.output.clone();
                     self.prefs.quick_suffix=self.draft.suffix.clone();self.selected_preset=None;
-                    self.preview_profile=None;
+                    self.manage_profile=None;
                 }else if let Some(i)=self.edit_preset{
                     if self.prefs.profiles[i].settings!=self.draft.settings{self.crops.retain(|(_,key),_|*key!=Some(i));}
-                    self.prefs.profiles[i]=self.draft.clone();self.preview_profile=Some(i);
+                    self.prefs.profiles[i]=self.draft.clone();self.manage_profile=Some(i);
                 }else{
-                    self.prefs.profiles.push(self.draft.clone());self.preview_profile=Some(self.prefs.profiles.len()-1);
+                    self.prefs.profiles.push(self.draft.clone());self.manage_profile=Some(self.prefs.profiles.len()-1);
                 }
-                self.save_preferences();self.queue_preview();close=true;
+                self.sync_preview_selection();self.save_preferences();self.queue_preview();close=true;
             }
         }
         if delete{
-            if let Some(i)=self.edit_preset.take(){self.prefs.profiles.remove(i);
+            if let Some(i)=self.edit_preset.take(){self.prefs.remove_profile(i);self.manage_profile=None;
                 self.crops=std::mem::take(&mut self.crops).into_iter().filter_map(|((path,key),crop)|match key{
                     Some(k) if k==i=>None,Some(k) if k>i=>Some(((path,Some(k-1)),crop)),_=>Some(((path,key),crop))
                 }).collect();
-                self.preview_profile=match self.preview_profile{Some(k) if k==i=>None,Some(k) if k>i=>Some(k-1),other=>other};self.save_preferences();self.queue_preview();}
+                self.preview_profile=match self.preview_profile{Some(k) if k==i=>None,Some(k) if k>i=>Some(k-1),other=>other};self.sync_preview_selection();self.save_preferences();self.queue_preview();}
             close=true;
         }
         if close{self.preset_dialog=false;}
@@ -710,7 +773,6 @@ impl ImageXar {
 
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let l = self.language;
-        let settings=self.preview_settings().clone();
         ui.horizontal(|ui| {
             theme::section(ui, "image", l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -722,7 +784,22 @@ impl ImageXar {
                 }
             });
         });
-        ui.label(RichText::new(format!("{}: {}",l.t("Ausgabeprofil","Output profile"),self.preview_name())).small().color(theme::CYAN));
+        let keys=self.prefs.export_keys();
+        let has_output=!keys.is_empty();
+        let mut choice=self.preview_profile;
+        ui.columns(2,|cols|{
+            cols[0].label(RichText::new(l.t("Bildvergleich","Image comparison")).small().color(theme::MUTED));
+            cols[1].add_enabled_ui(!self.busy()&&!self.preset_dialog&&!self.confirm_move&&!self.confirm_reset&&!self.system_settings,|ui|{
+                if has_output{
+                    egui::ComboBox::from_id_salt("preview-profile").width(ui.available_width())
+                        .selected_text(self.profile_name(choice)).show_ui(ui,|ui|{
+                            for key in &keys{ui.selectable_value(&mut choice,*key,self.profile_name(*key));}
+                        });
+                }else{ui.label(RichText::new(l.t("Keine Ausgabe gewählt","No output selected")).small().color(theme::MUTED));}
+            });
+        });
+        if choice!=self.preview_profile{self.select_preview(choice);}
+        let settings=self.preview_settings().clone();
         ui.separator();
         let space=ui.available_height();
         let height=(space*if space<540.0{0.43}else{0.58}).clamp(110.0,520.0);
@@ -730,7 +807,7 @@ impl ImageXar {
             settings.format.label().to_owned()
         } else { format!("{}, {} %",settings.format.label(),settings.quality) };
         let mut zoom = None;
-        let manual=settings.resize==Resize::Manual;
+        let manual=has_output&&settings.resize==Resize::Manual;
         let selected=self.selected.and_then(|i|self.files.get(i)).cloned();
         let mut crop=selected.as_ref().and_then(|p|self.crops.get(&(p.clone(),self.preview_profile))).copied().unwrap_or_default();
         let previous=crop;
@@ -746,9 +823,9 @@ impl ImageXar {
             } else if image_panel(&mut cols[0], l.t("Original", "Original"),
                 p.map(|p| (&p.original, p.original_size)), height,
                 if self.selected.is_some() { l.t("Vorschau erstellen", "Generate preview") } else { l.t("Bild auswählen", "Select an image") }) { zoom=Some(false); }
-            let output=p.filter(|_|!self.crop_dirty).and_then(|p|p.output.as_ref().map(|t|(t,p.output_size)));
+            let output=p.filter(|_|has_output&&!self.crop_dirty).and_then(|p|p.output.as_ref().map(|t|(t,p.output_size)));
             if image_panel(&mut cols[1], &format!("{} ({format})",l.t("Ausgabe","Output")),
-                output, height, if self.selected.is_none(){l.t("Bild auswählen","Select an image")}else if self.busy()&&self.progress.1==0 {l.t("Vorschau wird erstellt …","Generating preview …")}else if self.preview_requested {l.t("Vorschau wird aktualisiert …","Updating preview …")}else{l.t("Vorschau aktualisieren","Refresh preview")}) { zoom=Some(true); }
+                output, height, if !has_output{l.t("Ausgabe auswählen","Select an output")}else if self.selected.is_none(){l.t("Bild auswählen","Select an image")}else if self.busy()&&self.progress.1==0 {l.t("Vorschau wird erstellt …","Generating preview …")}else if self.preview_requested {l.t("Vorschau wird aktualisiert …","Updating preview …")}else{l.t("Vorschau aktualisieren","Refresh preview")}) { zoom=Some(true); }
         });
         if manual && crop!=previous {
             if let Some(path)=selected{self.crops.insert((path,self.preview_profile),crop);}
@@ -758,7 +835,7 @@ impl ImageXar {
         ui.add_space(6.0);
         ui.columns(3, |cols| {
             let p = self.preview.as_ref();
-            let out=p.filter(|p|!self.crop_dirty && p.output.is_some());
+            let out=p.filter(|p|has_output&&!self.crop_dirty && p.output.is_some());
             metric(&mut cols[0], l.t("Originaldatei", "Original size"), p.map(|p| size(p.input_bytes)),
                 p.map(|p|format!("{} × {} px",p.original_size.0,p.original_size.1)), theme::TEXT,"file");
             metric(&mut cols[1], l.t("Ausgabedatei", "Output size"), out.map(|p| size(p.output_bytes)),
@@ -814,6 +891,17 @@ impl ImageXar {
                 .text(format!("{} / {}",self.progress.0,self.progress.1)));
         }
     }
+}
+
+fn folder_button(ui:&mut egui::Ui,path:Option<&Path>,l:Language)->bool{
+    let name=path.map(|p|p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned())
+        .unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").into());
+    let full=path.map(|p|p.display().to_string()).unwrap_or_else(||name.clone());
+    let clicked=ui.add_sized([ui.available_width(),32.0],egui::Button::new(format!("{name}  …")).truncate()).on_hover_text(full).clicked();
+    if path.is_some_and(|p|!p.is_dir()){
+        ui.label(RichText::new(l.t("Ordner nicht verfügbar","Folder unavailable")).small().color(theme::WARNING));
+    }
+    clicked
 }
 
 fn settings_summary(l:Language,s:&Settings)->String{
@@ -1069,7 +1157,7 @@ impl eframe::App for ImageXar {
             if reset {
                 match Preferences::remove_local(){
                     Ok(())=>{
-                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.output=None;self.move_original=false;self.preview_profile=None;self.crops.clear();
+                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.prefs.initialize_export_mode();self.output=None;self.move_original=false;self.preview_profile=None;self.manage_profile=None;self.output_tab=OutputTab::Export;self.crops.clear();
                         self.language=Language::German;
                         self.settings=Settings::default();self.recursive=false;self.selected_preset=None;
                         self.preferences_unsaved=false;
