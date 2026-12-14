@@ -18,6 +18,8 @@ Windows x64 · Rust · GPL-3.0-only
 
 ImageXar is a portable Windows utility for preparing images for websites, digital collections and desktop wallpapers. It performs all image processing locally, without an account, internet connection or separate runtime installation.
 
+**Planned milestone:** [ImageXar 0.7.0 – THE SEAMLESS UPDATE (design specification, German)](docs/IMAGEXAR-0.7.0-SPEC.md). The following feature descriptions refer to the current implementation, not the planned redesign.
+
 ## Features
 
 | Area | Capabilities |
