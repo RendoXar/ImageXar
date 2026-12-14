@@ -390,7 +390,7 @@ pub fn validate_suffix(s:&str)->Result<()> {
     }
     Ok(())
 }
-#[derive(Clone)]
+#[derive(Debug,Clone)]
 pub struct OutputJob {
     pub name:String,
     pub output:PathBuf,
@@ -404,7 +404,7 @@ pub struct MultiExport {
     pub move_error:Option<String>,
     pub cancelled:bool,
 }
-fn file_digest(path:&Path)->Result<[u8;32]> {
+pub(crate) fn file_digest(path:&Path)->Result<[u8;32]> {
     use sha2::{Digest,Sha256};
     use std::io::Read;
     let mut file=fs::File::open(path)?;
@@ -417,9 +417,32 @@ fn file_digest(path:&Path)->Result<[u8;32]> {
 /// All outputs use a single captured original. Retain the source on partial
 /// failure or cancellation; never overwrite existing output or archive files.
 pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:impl Fn()->bool)->Result<MultiExport>{
+    export_many_impl(path,jobs,archive,None,cancel,|_|{})
+}
+
+/// Verified output identity retained in memory for result display and later retry.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct OutputReceipt { pub path:PathBuf, pub digest:[u8;32] }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum ExportProgress {
+    Started(usize), Succeeded(usize,OutputReceipt), Failed(usize,String),
+}
+
+/// Internal checked path; the expected digest is compared against the exact captured
+/// bytes while the source read handle is held, before any output is written.
+pub(crate) fn export_many_checked(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,
+    expected:[u8;32],cancel:impl Fn()->bool,notify:impl FnMut(ExportProgress))->Result<MultiExport>{
+    export_many_impl(path,jobs,archive,Some(expected),cancel,notify)
+}
+fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:Option<[u8;32]>,
+    cancel:impl Fn()->bool,mut notify:impl FnMut(ExportProgress))->Result<MultiExport>{
     use sha2::{Digest,Sha256};
     use std::io::Read;
     if jobs.is_empty(){return Err("No active output profiles.".into());}
+    let checked=expected.is_some();
+    if checked && archive.is_some_and(|a|a.canonicalize().map_or(true,|p|p!=a)){
+        return Err("Archive directory changed after preflight.".into());
+    }
     let archive=archive.map(Path::canonicalize).transpose()?;
     let source_dir=path.parent().ok_or("Source has no parent directory")?.canonicalize()?;
     let mut destinations=Vec::with_capacity(jobs.len());
@@ -427,6 +450,7 @@ pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:imp
         validate_suffix(&job.suffix)?;
         let dir=job.output.canonicalize()?;
         if !dir.is_dir(){return Err("Output folder must exist.".into());}
+        if checked && dir!=job.output{return Err("Output directory changed after preflight.".into());}
         if archive.as_ref().is_some_and(|a|a==&dir || a==&source_dir || !a.is_dir()){
             return Err("Original destination must differ from all output and source folders.".into());
         }
@@ -441,12 +465,18 @@ pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:imp
     let mut original=Vec::new();
     (&mut source_file).take(MAX_BYTES+1).read_to_end(&mut original)?;
     if original.len() as u64>MAX_BYTES{return Err("Source exceeds the 64 MiB limit.".into());}
+    if let Some(expected)=expected {
+        let actual:[u8;32]=Sha256::digest(&original).into();
+        if actual!=expected{return Err("Source changed after preflight. Original retained.".into());}
+    }
     let source=decode(ImageReader::new(std::io::Cursor::new(&original)).with_guessed_format()?)?;
     let mut result=MultiExport{outputs:Vec::new(),original:None,move_error:None,cancelled:false};
     let mut verified:Vec<(PathBuf,[u8;32])>=Vec::new();
-    for (job,dir) in jobs.iter().zip(destinations) {
+    for (index,(job,dir)) in jobs.iter().zip(destinations).enumerate() {
         if cancel(){result.cancelled=true;break;}
-        let output=(||->Result<PathBuf>{
+        notify(ExportProgress::Started(index));
+        let output=(||->Result<OutputReceipt>{
+            if checked && dir.canonicalize().map_or(true,|p|p!=dir){return Err("Output directory changed during export.".into());}
             let transformed=transform_with_crop(&source,&job.settings,job.crop)?;
             let bytes=encode(&transformed,&job.settings)?;
             let decoded=image::load_from_memory(&bytes)?;
@@ -456,13 +486,23 @@ pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:imp
             drop(decoded);drop(transformed);
             let mut stem=path.file_stem().unwrap_or_else(||std::ffi::OsStr::new("image")).to_os_string();
             stem.push(&job.suffix);stem.push(".placeholder");
+            if checked && dir.canonicalize().map_or(true,|p|p!=dir){return Err("Output directory changed during export.".into());}
             let dest=write_new(&path.with_file_name(stem),&dir,job.settings.format.extension(),&bytes)?;
             let hash:[u8;32]=Sha256::digest(&bytes).into();
             if file_digest(&dest)?!=hash{return Err("Export verification failed. Original retained.".into());}
             verified.push((dest.clone(),hash));
-            Ok(dest)
+            Ok(OutputReceipt{path:dest,digest:hash})
         })();
-        result.outputs.push(output);
+        match output {
+            Ok(receipt)=>{
+                notify(ExportProgress::Succeeded(index,receipt.clone()));
+                result.outputs.push(Ok(receipt.path));
+            }
+            Err(e)=>{
+                notify(ExportProgress::Failed(index,e.to_string()));
+                result.outputs.push(Err(e));
+            }
+        }
     }
     result.cancelled|=cancel();
     if let Some(archive)=archive {
@@ -473,6 +513,7 @@ pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:imp
                 }
                 if fs::read(path)?!=original{return Err("Source changed during export. Original retained.".into());}
                 if cancel(){return Ok(None);}
+                if checked && archive.canonicalize().map_or(true,|p|p!=archive){return Err("Archive directory changed during export. Original retained.".into());}
                 let dest=write_unique(path,&archive,path.extension().unwrap_or_default(),&original)?;
                 if fs::read(&dest)?!=original{return Err("Original copy did not verify. Source retained.".into());}
                 drop(source_file);
