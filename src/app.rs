@@ -1,5 +1,5 @@
 use crate::{chrome, theme};
-use imagexar::preferences::{self, Preferences, Preset, PresetChoice, BUILTIN_PRESETS};
+use imagexar::preferences::{self, Preferences, OutputProfile, PresetChoice, BUILTIN_PRESETS};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle};
 use image::DynamicImage;
 use imagexar::processing::{self, CropSelection, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
@@ -84,11 +84,14 @@ pub struct ImageXar {
     zoom: Option<bool>,
     prefs: Preferences,
     move_original: bool,
-    preset_name: String,
+    draft: OutputProfile,
     edit_preset: Option<usize>,
+    editing_quick: bool,
+    preview_profile: Option<usize>,
+    profile_error: String,
     preset_dialog: bool,
     confirm_move: bool,
-    crops: HashMap<PathBuf,CropSelection>,
+    crops: HashMap<(PathBuf,Option<usize>),CropSelection>,
     crop_dirty: bool,
     confirm_reset: bool,
     preferences_unsaved: bool,
@@ -100,11 +103,13 @@ pub struct ImageXar {
 
 impl Default for ImageXar {
     fn default() -> Self {
-        let (prefs, status) = match Preferences::load() {
+        let (mut prefs, status) = match Preferences::load() {
             Ok(p) => (p, String::new()),
             Err(e) => (Preferences::default(), format!("Settings could not be loaded: {e}")),
         };
         let status_error = !status.is_empty();
+        prefs.profiles_migrated=true;
+        let preview_profile=if prefs.quick_disabled{prefs.profiles.iter().position(|p|p.enabled)}else{None};
         Self {
             language: if prefs.english {Language::English} else {Language::German}, files: Vec::new(), selected: None,
             output: prefs.output.clone(), settings: prefs.settings.clone(), recursive: prefs.recursive,
@@ -114,7 +119,7 @@ impl Default for ImageXar {
             preview_requested: false, preview_due: None, zoom: None,
             selected_preset:prefs.selected_preset.clone(),
             move_original:prefs.move_original,
-            prefs, preset_name: String::new(), edit_preset: None,
+            prefs, draft:OutputProfile::default(), edit_preset: None, editing_quick:false, preview_profile, profile_error:String::new(),
             preset_dialog: false, confirm_move: false,
             crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
             preferences_unsaved: false,
@@ -198,7 +203,7 @@ impl ImageXar {
         if let Some(i) = self.selected {
             let removed = self.files.remove(i);
             self.thumbs.remove(&removed);
-            self.crops.remove(&removed);self.crop_dirty=false;
+            self.crops.retain(|(p,_),_|p!=&removed);self.crop_dirty=false;
             self.selected = if self.files.is_empty() { None } else { Some(i.min(self.files.len()-1)) };
             self.preview = None;
             self.preview_requested = self.selected.is_some();
@@ -267,8 +272,8 @@ impl ImageXar {
     fn start_preview(&mut self, ctx: &egui::Context) {
         if self.busy() { return; }
         let Some(path) = self.selected.and_then(|i| self.files.get(i)).cloned() else { return };
-        let settings = self.settings.clone();
-        let crop=self.crops.get(&path).copied().unwrap_or_default();
+        let settings = self.preview_settings().clone();
+        let crop=self.crops.get(&(path.clone(),self.preview_profile)).copied().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         self.receiver = Some(rx);
         self.preview_requested = false;
@@ -284,74 +289,93 @@ impl ImageXar {
         });
     }
 
-    // Choose all destinations before asking for consent to relocate originals.
+    fn preview_settings(&self)->&Settings {
+        self.preview_profile.and_then(|i|self.prefs.profiles.get(i)).map(|p|&p.settings).unwrap_or(&self.settings)
+    }
+    fn preview_name(&self)->String {
+        self.preview_profile.and_then(|i|self.prefs.profiles.get(i)).map(|p|p.name.clone())
+            .unwrap_or_else(||self.language.t("Direktausgabe","Quick output").into())
+    }
+    fn select_preview(&mut self,index:Option<usize>){
+        if self.preview_profile!=index{self.preview_profile=index;self.queue_preview();}
+    }
+    fn active_count(&self)->usize{
+        (!self.prefs.quick_disabled as usize)+self.prefs.profiles.iter().filter(|p|p.enabled).count()
+    }
+    fn active_outputs(&self)->Vec<(Option<usize>,OutputProfile)>{
+        let mut out=Vec::new();
+        if !self.prefs.quick_disabled{out.push((None,OutputProfile{name:self.language.t("Direktausgabe","Quick output").into(),
+            settings:self.settings.clone(),output:None,suffix:self.prefs.quick_suffix.clone(),enabled:true}));}
+        out.extend(self.prefs.profiles.iter().enumerate().filter(|(_,p)|p.enabled).map(|(i,p)|(Some(i),p.clone())));
+        out
+    }
     fn request_batch(&mut self, ctx:&egui::Context){
-        if self.busy() || self.files.is_empty(){return;}
-        if self.output.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_output(){return;}
+        if self.busy() || self.files.is_empty() || self.active_count()==0{return;}
+        if self.active_outputs().iter().any(|(_,p)|p.output.is_none()) &&
+            self.output.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_output(){return;}
+        if self.active_outputs().iter().any(|(_,p)|p.output.as_ref().or(self.output.as_ref()).is_none_or(|d|!d.is_dir())){
+            self.set_status(self.language.t("Ein Profil-Zielordner ist nicht verfügbar.","A profile destination is unavailable."),true);return;
+        }
         if self.move_original{
             if self.prefs.archive.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_archive(){return;}
-            self.confirm_move=true;
+            self.zoom=None;self.confirm_move=true;
         }else{self.start_batch(ctx);}
     }
 
-    fn start_batch(&mut self, ctx: &egui::Context) {
-        if self.busy() || self.files.is_empty() { return; }
-        let Some(output) = self.output.clone() else { return };
-        if !output.is_dir() {
-            self.set_status(self.language.t("Zielordner nicht verfügbar.","Output folder unavailable."),true);
-            return;
+    fn start_batch(&mut self, ctx:&egui::Context){
+        if self.busy() || self.files.is_empty() || self.active_count()==0{return;}
+        let active=self.active_outputs();
+        let mut outputs=Vec::new();
+        for (index,p) in active {
+            let Some(dir)=p.output.clone().or_else(||self.output.clone()) else {return;};
+            if !dir.is_dir(){self.set_status(self.language.t("Zielordner nicht verfügbar.","Output folder unavailable."),true);return;}
+            outputs.push((index,p,dir));
         }
-        let archive = if self.move_original {
-            let Some(archive) = self.prefs.archive.clone() else {return;};
-            if !archive.is_dir(){
-                self.set_status(self.language.t("Originalordner nicht verfügbar.","Original destination unavailable."),true);
-                return;
+        let archive=if self.move_original{self.prefs.archive.clone()}else{None};
+        if self.move_original && archive.as_ref().is_none_or(|a|!a.is_dir()){return;}
+        if let Some(a)=&archive{
+            let Ok(a)=a.canonicalize()else{return;};
+            if outputs.iter().any(|(_,_,d)|d.canonicalize().is_ok_and(|d|d==a)) ||
+                self.files.iter().any(|p|p.parent().and_then(|d|d.canonicalize().ok()).is_some_and(|d|d==a)){
+                self.set_status(self.language.t("Originalordner muss von allen Ausgabe- und Quellordnern verschieden sein.","Original folder must differ from every output and source folder."),true);return;
             }
-            if archive.canonicalize().ok() == output.canonicalize().ok() {
-                self.set_status(self.language.t("Ausgabe und Originale benötigen unterschiedliche Ordner.","Output and originals need different folders."),true);
-                return;
-            }
-            Some(archive)
-        } else {None};
-        let paths = self.files.clone();
-        let crops=self.crops.clone();
-        let settings = self.settings.clone();
-        let (tx, rx) = mpsc::channel();
-        self.cancel = Arc::new(AtomicBool::new(false));
-        let cancel = self.cancel.clone();
-        self.receiver = Some(rx);
-        self.results.clear();
+        }
+        let paths=self.files.clone();let crops=self.crops.clone();
+        let (tx,rx)=mpsc::channel();self.cancel=Arc::new(AtomicBool::new(false));
+        let cancel=self.cancel.clone();self.receiver=Some(rx);self.results.clear();
         self.preview_requested=false;self.preview_due=None;
-        self.progress = (0, paths.len());
-        self.set_status(self.language.t("Konvertierung läuft …", "Converting …"), false);
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let total = paths.len();
-            let (mut successful, mut failed) = (0, 0);
-            for (i, path) in paths.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) { break; }
-                let (name, error, moved) = match processing::export_with_crop(path, &output, archive.as_deref(), &settings,crops.get(path).copied().unwrap_or_default()) {
-                    Ok(out) => {
-                        if let Some(error) = out.move_error {
-                            failed += 1;
-                            (format!("{} → {} | {error}", filename(path),out.output.display()),true,None)
-                        } else {
-                            successful += 1;
-                            let moved=out.original.as_ref().map(|_|path.clone());
-                            let name=if let Some(original)=out.original {
-                                format!("{} · → {}",filename(&out.output),original.display())
-                            } else {filename(&out.output)};
-                            (name,false,moved)
+        self.progress=(0,paths.len());
+        self.set_status(self.language.t("Konvertierung läuft …","Converting …"),false);
+        let ctx=ctx.clone();let l=self.language;
+        thread::spawn(move||{
+            let total=paths.len();let(mut successful,mut failed)=(0,0);
+            let mut cancelled=false;
+            for (i,path) in paths.iter().enumerate(){
+                if cancel.load(Ordering::Relaxed){cancelled=true;break;}
+                let jobs:Vec<_>=outputs.iter().map(|(index,p,dir)|processing::OutputJob{
+                    name:p.name.clone(),output:dir.clone(),settings:p.settings.clone(),suffix:p.suffix.clone(),
+                    crop:crops.get(&(path.clone(),*index)).copied().unwrap_or_default()
+                }).collect();
+                let mut moved=None;let mut error=false;
+                let mut lines=Vec::new();
+                match processing::export_many(path,&jobs,archive.as_deref(),||cancel.load(Ordering::Relaxed)){
+                    Ok(out)=>{
+                        for (job,res) in jobs.iter().zip(out.outputs){
+                            match res{Ok(dest)=>lines.push(format!("{}: {}",job.name,dest.display())),
+                                Err(e)=>{error=true;lines.push(format!("{}: {e}",job.name));}}
                         }
+                        if let Some(e)=out.move_error{error=true;lines.push(e);}
+                        if let Some(dest)=out.original{moved=Some(path.clone());lines.push(format!("{}: {}",l.t("Original","Original"),dest.display()));}
+                        if out.cancelled{cancelled=true;error=true;lines.push(l.t("Abgebrochen; Original ggf. erhalten.","Cancelled; original retained if not yet moved.").into());}
+                        else if error && archive.is_some(){lines.push(l.t("Original bleibt erhalten.","Original retained.").into());}
                     }
-                    Err(e) => { failed += 1; (format!("{}: {e}", filename(path)), true,None) }
-                };
-                if tx.send(Event::Progress { done: i + 1, total, name, error, moved }).is_err() { return; }
-                ctx.request_repaint();
+                    Err(e)=>{error=true;lines.push(e.to_string());}
+                }
+                if error{failed+=1;}else{successful+=1;}
+                if tx.send(Event::Progress{done:i+1,total,name:format!("{} · {}",filename(path),lines.join(" | ")),error,moved}).is_err(){return;}
+                ctx.request_repaint();if cancelled{break;}
             }
-            let _ = tx.send(Event::Finished {
-                successful, failed, cancelled: cancel.load(Ordering::Relaxed) && successful + failed < total,
-            });
+            let _=tx.send(Event::Finished{successful,failed,cancelled:cancelled||(cancel.load(Ordering::Relaxed)&&successful+failed<total)});
             ctx.request_repaint();
         });
     }
@@ -386,7 +410,7 @@ impl ImageXar {
                     self.results.push((name, error));
                     if let Some(path)=moved {
                         self.files.retain(|p|p!=&path);
-                        self.thumbs.remove(&path);self.crops.remove(&path);
+                        self.thumbs.remove(&path);self.crops.retain(|(p,_),_|p!=&path);
                         self.selected=if self.files.is_empty(){None}else{Some(0)};
                         self.preview=None;self.zoom=None;self.crop_dirty=false;self.preview_requested=false;
                     }
@@ -396,7 +420,7 @@ impl ImageXar {
                     let l = self.language;
                     let state = if cancelled { l.t("Abgebrochen", "Cancelled") } else { l.t("Abgeschlossen", "Finished") };
                     self.set_status(format!("{state}: {successful} {}, {failed} {}",
-                        l.t("exportiert", "exported"), l.t("Fehler", "errors")), failed > 0);
+                        l.t("Originale vollständig exportiert", "originals fully exported"), l.t("Fehler", "errors")), failed > 0);
                     if self.selected.is_some() && (self.preview.is_none() || self.crop_dirty) {self.queue_preview();}
                 }
                 Err(TryRecvError::Empty) => break,
@@ -451,7 +475,7 @@ impl ImageXar {
         ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.separator();
-        ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset, |ui| {
+        ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings, |ui| {
             let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 106.0), egui::Sense::click());
             let hovered = hit.hovered() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
             let p = ui.painter();
@@ -523,203 +547,174 @@ impl ImageXar {
         });
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) {
-        let l = self.language;
-        let old = self.settings.clone();
-        // A quiet overlay keeps the full content width and remains draggable.
-        let scroll = &mut ui.spacing_mut().scroll;
-        *scroll = egui::style::ScrollStyle::floating();
-        scroll.bar_width=5.0;
-        scroll.floating_width=1.5;
-        scroll.bar_inner_margin=2.0;
-        scroll.foreground_color=false;
-        scroll.active_background_opacity=0.0;
-        scroll.active_handle_opacity=0.20;
-        scroll.interact_background_opacity=0.0;
-        scroll.interact_handle_opacity=0.65;
-        theme::section(ui, "sliders", l.t("Ausgabe", "Output"));
-        ui.separator();
-        egui::ScrollArea::vertical().id_salt("options").auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset, |ui| {
-                ui.label(RichText::new(l.t("Abmessungen", "Dimensions")).font(theme::bold(14.0)));
-                let label=if self.settings.resize==Resize::Original {
-                    l.t("Original behalten","Keep original size").to_owned()
-                }else{
-                    self.selected_preset.as_ref().filter(|choice|choice.matches_dimensions(&self.prefs.presets,&self.settings))
-                        .map(|choice|choice.label().to_owned()).unwrap_or_else(||l.t("Eigene Abmessungen","Custom dimensions").to_owned())
-                };
-                egui::ComboBox::from_id_salt("preset").width(ui.available_width())
-                    .selected_text(label).show_ui(ui, |ui| {
-                        if ui.selectable_label(self.settings.resize==Resize::Original,l.t("Original behalten","Keep original size")).clicked(){
-                            self.settings.resize=Resize::Original;
-                        }
-                        ui.separator();
-                        for &(label,w,h) in BUILTIN_PRESETS {
-                            let choice=PresetChoice::Standard(label.to_owned());
-                            let selected=self.settings.resize!=Resize::Original && self.selected_preset.as_ref()==Some(&choice);
-                            if ui.selectable_label(selected,format!("{label} · {w} × {h}")).clicked() {
-                                self.selected_preset=Some(choice);
-                                self.settings.width=w;self.settings.height=h;
-                                if self.settings.resize!=Resize::Manual {self.settings.resize=Resize::Fit;}
-                            }
-                        }
-                        if !self.prefs.presets.is_empty() {ui.separator();}
-                        for p in &self.prefs.presets {
-                            let choice=PresetChoice::Custom(p.name.clone());
-                            let selected=self.settings.resize!=Resize::Original && self.selected_preset.as_ref()==Some(&choice);
-                            if ui.selectable_label(selected,format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
-                                self.selected_preset=Some(choice);
-                                self.settings.width=p.width;self.settings.height=p.height;
-                                if self.settings.resize!=Resize::Manual {self.settings.resize=Resize::Fit;}
-                            }
-                        }
-                    });
-                if ui.button(l.t("Eigene Vorlagen verwalten","Manage custom presets")).clicked() {
-                    self.preset_dialog=true;self.edit_preset=None;self.preset_name.clear();
-                }
-                ui.label(RichText::new(l.t("Größenanpassung", "Resize mode")).font(theme::bold(14.0)));
-                egui::ComboBox::from_id_salt("resize").width(ui.available_width())
-                    .selected_text(resize_label(l, self.settings.resize)).show_ui(ui, |ui| {
-                        for mode in [Resize::Original, Resize::Fit, Resize::Crop, Resize::Manual, Resize::Pad] {
-                            ui.selectable_value(&mut self.settings.resize, mode, resize_label(l, mode));
-                        }
-                    });
-                if self.settings.resize==Resize::Original {
-                    ui.label(RichText::new(l.t("Originalabmessungen je Bild","Original dimensions per image")).small().color(theme::MUTED));
-                }else{
-                    ui.columns(2, |cols| {
-                        cols[0].label(l.t("Breite (px)", "Width (px)"));
-                        cols[0].add(egui::DragValue::new(&mut self.settings.width).range(1..=MAX_EDGE));
-                        cols[1].label(l.t("Höhe (px)", "Height (px)"));
-                        cols[1].add(egui::DragValue::new(&mut self.settings.height).range(1..=MAX_EDGE));
-                    });
-                    ui.checkbox(&mut self.settings.upscale, l.t("Hochskalierung erlauben", "Allow upscaling"));
-                }
-                ui.separator();
-                ui.label(RichText::new(l.t("Dateiformat", "File format")).font(theme::bold(14.0)));
-                egui::ComboBox::from_id_salt("format").width(ui.available_width())
-                    .selected_text(self.settings.format.label()).show_ui(ui, |ui| {
-                        for format in [Format::WebP, Format::Jpeg, Format::Png] {
-                            ui.selectable_value(&mut self.settings.format, format, format.label());
-                        }
-                    });
-                if self.settings.format == Format::WebP {
-                    ui.checkbox(&mut self.settings.lossless, l.t("Verlustfrei", "Lossless"));
-                }
-                if self.settings.format == Format::Jpeg || (self.settings.format == Format::WebP && !self.settings.lossless) {
-                    ui.label(RichText::new(l.t("Qualität", "Quality")).font(theme::bold(14.0)));
-                    ui.scope(|ui| {
-                        let width = (ui.available_width() - 70.0).max(64.0);
-                        ui.spacing_mut().slider_width = width;
-                        ui.spacing_mut().interact_size.y = 18.0;
-                        ui.visuals_mut().selection.bg_fill = theme::CYAN;
-                        ui.add(egui::Slider::new(&mut self.settings.quality, 1..=100).suffix(" %").trailing_fill(true));
-                    });
-                }
-                if self.settings.format == Format::Jpeg || self.settings.resize == Resize::Pad {
-                    ui.horizontal(|ui| {
-                        ui.label(l.t("Hintergrund", "Background"));
-                        ui.color_edit_button_srgb(&mut self.settings.background);
-                    });
-                }
-                ui.separator();
-                ui.label(RichText::new(l.t("Zielordner", "Output folder")).font(theme::bold(14.0)));
-                let path=self.output.as_ref().map(|p|p.display().to_string())
-                    .unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").to_owned());
-                if ui.add_sized([ui.available_width(),34.0],egui::Button::new(&path).truncate())
-                    .on_hover_text(&path).clicked() {self.choose_output();}
-                ui.checkbox(&mut self.move_original,l.t("Originale nach Export verschieben","Move originals after export"));
-                if self.move_original {
-                    let path=self.prefs.archive.as_ref().map(|p|p.display().to_string())
-                        .unwrap_or_else(||l.t("Originalordner wählen …","Choose originals folder …").to_owned());
-                    if ui.add_sized([ui.available_width(),34.0],egui::Button::new(&path).truncate())
-                        .on_hover_text(&path).clicked() {self.choose_archive();}
-                    ui.label(RichText::new(l.t("Erst nach erfolgreicher Prüfung.","Only after successful verification.")).small().color(theme::MUTED));
-                }
-                ui.separator();
-                ui.collapsing(l.t("Weitere Informationen", "More information"), |ui| {
-                    ui.label(l.t("Originale bleiben unverändert, sofern Verschieben deaktiviert ist. Namenskonflikte werden nummeriert. Metadaten werden nicht übernommen.", "Originals remain unchanged unless moving is enabled. Conflicting names are numbered. Source metadata is not copied."));
-                    ui.label(l.t("Animationen: nur erstes Bild. Ausgabe: 8 Bit pro Kanal.", "Animations: first frame only. Output: 8 bits per channel."));
-                });
-            });
-        });
-        if self.selected_preset.as_ref().is_some_and(|choice|!choice.matches_dimensions(&self.prefs.presets,&self.settings)) {
-            self.selected_preset=None;
-        }
-        if old != self.settings { self.queue_preview(); }
+    fn open_profile(&mut self,index:Option<usize>,quick:bool){
+        self.editing_quick=quick;self.edit_preset=index;self.profile_error.clear();
+        self.draft=if quick{
+            OutputProfile{name:self.language.t("Direktausgabe","Quick output").into(),settings:self.settings.clone(),
+                output:self.output.clone(),suffix:self.prefs.quick_suffix.clone(),enabled:!self.prefs.quick_disabled}
+        }else if let Some(i)=index{self.prefs.profiles[i].clone()}
+        else{OutputProfile{settings:self.preview_settings().clone(),..Default::default()}};
+        self.zoom=None;self.preset_dialog=true;
     }
-
-    fn preset_window(&mut self, ctx:&egui::Context) {
-        if !self.preset_dialog {return;}
+    fn options(&mut self,ui:&mut egui::Ui){
         let l=self.language;
-        let previous_settings=self.settings.clone();
-        let mut open=true;
-        let mut save=false;
-        let mut delete=false;
-        egui::Window::new(l.t("Eigene Abmessungen","Custom dimensions")).open(&mut open)
-            .collapsible(false).resizable(true).default_width(400.0).show(ctx,|ui|{
-            ui.label(l.t("Vorlage zum Bearbeiten auswählen oder neue anlegen.","Select a preset to edit or create a new one."));
-            egui::ScrollArea::vertical().max_height(190.0).show(ui,|ui|{
-                for (i,p) in self.prefs.presets.iter().enumerate() {
-                    if ui.selectable_label(self.edit_preset==Some(i),format!("{} · {} × {}",p.name,p.width,p.height)).clicked() {
-                        self.edit_preset=Some(i);self.preset_name=p.name.clone();
-                        self.selected_preset=Some(PresetChoice::Custom(p.name.clone()));
-                        self.settings.width=p.width;self.settings.height=p.height;
-                        self.settings.resize=Resize::Fit;self.crop_dirty=true;self.zoom=None;
+        theme::section(ui,"sliders",l.t("Ausgabe","Output"));ui.separator();
+        ui.add_enabled_ui(!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings,|ui|{
+            ui.horizontal(|ui|{
+                ui.label(RichText::new(l.t("Ausgabeprofile","Output profiles")).strong());
+                if ui.add_enabled(self.prefs.profiles.len()<preferences::MAX_PROFILES,egui::Button::new(l.t("+ Profil","+ Profile"))).on_hover_text(l.t("Neues Profil","New profile")).clicked(){self.open_profile(None,false);}
+            });
+            let reserve=if self.move_original{210.0}else{162.0};
+            egui::ScrollArea::vertical().id_salt("profile-list").max_height((ui.available_height()-reserve).max(70.0))
+                .auto_shrink([false,true]).show(ui,|ui|{
+                let mut quick=!self.prefs.quick_disabled;
+                if ui.checkbox(&mut quick,l.t("Direktausgabe","Quick output")).changed(){
+                    self.prefs.quick_disabled=!quick;if quick{self.select_preview(None);}self.save_preferences();
+                }
+                ui.label(RichText::new(settings_summary(l,&self.settings)).small().color(theme::MUTED));
+                ui.horizontal(|ui|{
+                    if ui.selectable_label(self.preview_profile.is_none(),l.t("Vorschau","Preview")).clicked(){self.select_preview(None);}
+                    if ui.button(l.t("Bearbeiten","Edit")).clicked(){self.open_profile(None,true);}
+                });
+                ui.separator();
+                for i in 0..self.prefs.profiles.len(){
+                    let p=self.prefs.profiles[i].clone();
+                    let mut enabled=p.enabled;
+                    if ui.checkbox(&mut enabled,&p.name).changed(){
+                        self.prefs.profiles[i].enabled=enabled;
+                        if enabled{self.select_preview(Some(i));}
+                        self.save_preferences();
                     }
+                    ui.label(RichText::new(settings_summary(l,&p.settings)).small().color(theme::MUTED));
+                    let target=p.output.as_ref().or(self.output.as_ref()).map(|d|d.display().to_string()).unwrap_or_else(||l.t("Standardordner","Default folder").into());
+                    ui.add(egui::Label::new(RichText::new(&target).small().color(theme::MUTED)).truncate()).on_hover_text(&target);
+                    ui.horizontal(|ui|{
+                        if ui.selectable_label(self.preview_profile==Some(i),l.t("Vorschau","Preview")).clicked(){self.select_preview(Some(i));}
+                        if ui.button(l.t("Bearbeiten","Edit")).clicked(){self.open_profile(Some(i),false);}
+                    });
+                    ui.separator();
                 }
             });
-            if ui.button(l.t("+ Neue Vorlage","+ New preset")).clicked() {
-                self.edit_preset=None;self.preset_name.clear();
+            ui.separator();
+            ui.label(RichText::new(l.t("Standard-Zielordner","Default output folder")).strong());
+            let target=self.output.as_ref().map(|d|d.display().to_string()).unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").into());
+            if ui.add_sized([ui.available_width(),32.0],egui::Button::new(&target).truncate()).on_hover_text(&target).clicked(){self.choose_output();}
+            ui.checkbox(&mut self.move_original,l.t("Originale verschieben","Move originals"));
+            if self.move_original{
+                let target=self.prefs.archive.as_ref().map(|d|d.display().to_string()).unwrap_or_else(||l.t("Originalordner wählen …","Choose originals folder …").into());
+                if ui.add_sized([ui.available_width(),32.0],egui::Button::new(&target).truncate()).on_hover_text(&target).clicked(){self.choose_archive();}
+                ui.label(RichText::new(l.t("Erst nach allen erfolgreichen Ausgaben.","Only after all outputs succeed.")).small().color(theme::MUTED));
             }
             ui.separator();
-            ui.label(l.t("Name","Name"));
-            ui.text_edit_singleline(&mut self.preset_name);
-            let before=(self.settings.width,self.settings.height);
-            ui.columns(2,|cols|{
-                cols[0].label(l.t("Breite (px)","Width (px)"));
-                cols[0].add(egui::DragValue::new(&mut self.settings.width).range(1..=MAX_EDGE));
-                cols[1].label(l.t("Höhe (px)","Height (px)"));
-                cols[1].add(egui::DragValue::new(&mut self.settings.height).range(1..=MAX_EDGE));
+            ui.label(RichText::new(format!("{} {}",self.active_count(),l.t("Ausgaben pro Original","outputs per original"))).strong().color(theme::CYAN));
+        });
+    }
+
+    fn preset_window(&mut self,ctx:&egui::Context){
+        if !self.preset_dialog{return;}
+        let l=self.language;
+        let mut save=false;let mut delete=false;let mut close=false;
+        let response=egui::Modal::new(egui::Id::new("output-profile")).show(ctx,|ui|{
+            ui.set_width((ctx.screen_rect().width()-60.0).min(540.0));
+            theme::heading(ui,if self.editing_quick{l.t("Direktausgabe bearbeiten","Edit quick output")}else{l.t("Ausgabeprofil bearbeiten","Edit output profile")});
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt("profile-editor-scroll")
+                .max_height((ctx.screen_rect().height()-190.0).max(160.0)).show(ui,|ui|{
+                if !self.editing_quick{ui.label(l.t("Profilname","Profile name"));ui.text_edit_singleline(&mut self.draft.name);}
+                ui.label(RichText::new(l.t("Abmessungen & Anpassung","Dimensions & resize")).strong());
+                egui::ComboBox::from_id_salt("profile-dimensions").width(ui.available_width())
+                    .selected_text(l.t("Standardgröße wählen …","Choose standard size …")).show_ui(ui,|ui|{
+                        for &(name,w,h) in BUILTIN_PRESETS{
+                            if ui.selectable_label(false,format!("{name} · {w} × {h}")).clicked(){
+                                self.draft.settings.width=w;self.draft.settings.height=h;
+                                if self.draft.settings.resize==Resize::Original{self.draft.settings.resize=Resize::Fit;}
+                            }
+                        }
+                    });
+                let s=&mut self.draft.settings;
+                egui::ComboBox::from_id_salt("profile-resize").width(ui.available_width())
+                    .selected_text(resize_label(l,s.resize)).show_ui(ui,|ui|{
+                        for mode in [Resize::Original,Resize::Fit,Resize::Crop,Resize::Manual,Resize::Pad]{
+                            ui.selectable_value(&mut s.resize,mode,resize_label(l,mode));
+                        }
+                    });
+                if s.resize!=Resize::Original{
+                    ui.columns(2,|cols|{
+                        cols[0].label(l.t("Breite (px)","Width (px)"));cols[0].add(egui::DragValue::new(&mut s.width).range(1..=MAX_EDGE));
+                        cols[1].label(l.t("Höhe (px)","Height (px)"));cols[1].add(egui::DragValue::new(&mut s.height).range(1..=MAX_EDGE));
+                    });
+                    ui.checkbox(&mut s.upscale,l.t("Hochskalierung erlauben","Allow upscaling"));
+                }
+                ui.separator();
+                ui.label(RichText::new(l.t("Dateiformat","File format")).strong());
+                egui::ComboBox::from_id_salt("profile-format").width(ui.available_width())
+                    .selected_text(s.format.label()).show_ui(ui,|ui|{
+                        for f in [Format::WebP,Format::Jpeg,Format::Png]{ui.selectable_value(&mut s.format,f,f.label());}
+                    });
+                if s.format==Format::WebP{ui.checkbox(&mut s.lossless,l.t("Verlustfrei","Lossless"));}
+                if s.format==Format::Jpeg||(s.format==Format::WebP&&!s.lossless){
+                    ui.label(l.t("Qualität","Quality"));ui.add(egui::Slider::new(&mut s.quality,1..=100).suffix(" %"));
+                }
+                if s.format==Format::Jpeg||s.resize==Resize::Pad{
+                    ui.horizontal(|ui|{ui.label(l.t("Hintergrund","Background"));ui.color_edit_button_srgb(&mut s.background);});
+                }
+                ui.separator();ui.label(RichText::new(l.t("Zielordner","Output folder")).strong());
+                let target=self.draft.output.as_ref().map(|d|d.display().to_string()).unwrap_or_else(||l.t("Standard-Zielordner verwenden","Use default output folder").into());
+                if ui.add_sized([ui.available_width(),32.0],egui::Button::new(&target).truncate()).on_hover_text(&target).clicked(){
+                    if let Some(dir)=rfd::FileDialog::new().pick_folder(){self.draft.output=Some(dir);}
+                }
+                if !self.editing_quick && self.draft.output.is_some() && ui.button(l.t("Standardordner verwenden","Use default folder")).clicked(){self.draft.output=None;}
+                ui.label(l.t("Dateinamenszusatz (optional, z. B. -cover)","Filename suffix (optional, e.g. -cover)"));
+                ui.text_edit_singleline(&mut self.draft.suffix);
             });
-            if before!=(self.settings.width,self.settings.height) {self.crop_dirty=true;self.zoom=None;}
-            ui.horizontal(|ui|{
+            if !self.profile_error.is_empty(){ui.label(RichText::new(&self.profile_error).color(theme::ERROR));}
+            ui.separator();
+            ui.horizontal_wrapped(|ui|{
                 if ui.add(theme::primary(l.t("Speichern","Save"))).clicked(){save=true;}
-                if ui.add_enabled(self.edit_preset.is_some(),egui::Button::new(l.t("Löschen","Delete"))).clicked(){delete=true;}
+                if ui.button(l.t("Abbrechen","Cancel")).clicked(){close=true;}
+                if !self.editing_quick&&self.edit_preset.is_some()&&ui.button(l.t("Profil löschen","Delete profile")).clicked(){delete=true;}
             });
         });
-        if save {
-            let p=Preset{name:self.preset_name.trim().to_owned(),width:self.settings.width,height:self.settings.height};
-            if let Err(e)=preferences::validate(&p){self.set_status(e.to_string(),true);}
-            else if self.prefs.presets.iter().enumerate().any(|(i,x)|Some(i)!=self.edit_preset&&x.name.eq_ignore_ascii_case(&p.name)){
-                self.set_status(l.t("Vorlagenname bereits vorhanden.","Preset name already exists."),true);
-            } else {
-                self.selected_preset=Some(PresetChoice::Custom(p.name.clone()));
-                if let Some(i)=self.edit_preset {self.prefs.presets[i]=p;}
-                else {self.prefs.presets.push(p);self.edit_preset=Some(self.prefs.presets.len()-1);}
-                self.save_preferences();
+        if response.should_close(){close=true;}
+        if save{
+            self.draft.name=self.draft.name.trim().to_owned();
+            let validation=preferences::validate_profile(&self.draft);
+            if let Err(e)=validation{self.profile_error=e.to_string();}
+            else if !self.editing_quick&&self.prefs.profiles.iter().enumerate().any(|(i,p)|Some(i)!=self.edit_preset&&p.name.eq_ignore_ascii_case(&self.draft.name)){
+                self.profile_error=l.t("Profilname bereits vorhanden.","Profile name already exists.").into();
+            }else{
+                if self.editing_quick{
+                    if self.settings!=self.draft.settings{self.crops.retain(|(_,i),_|i.is_some());}
+                    self.settings=self.draft.settings.clone();self.output=self.draft.output.clone();
+                    self.prefs.quick_suffix=self.draft.suffix.clone();self.selected_preset=None;
+                    self.preview_profile=None;
+                }else if let Some(i)=self.edit_preset{
+                    if self.prefs.profiles[i].settings!=self.draft.settings{self.crops.retain(|(_,key),_|*key!=Some(i));}
+                    self.prefs.profiles[i]=self.draft.clone();self.preview_profile=Some(i);
+                }else{
+                    self.prefs.profiles.push(self.draft.clone());self.preview_profile=Some(self.prefs.profiles.len()-1);
+                }
+                self.save_preferences();self.queue_preview();close=true;
             }
         }
-        if delete {
-            if let Some(i)=self.edit_preset.take(){
-                let removed=self.prefs.presets.remove(i);
-                if self.selected_preset.as_ref()==Some(&PresetChoice::Custom(removed.name)){self.selected_preset=None;}
-                self.preset_name.clear();self.save_preferences();
-            }
+        if delete{
+            if let Some(i)=self.edit_preset.take(){self.prefs.profiles.remove(i);
+                self.crops=std::mem::take(&mut self.crops).into_iter().filter_map(|((path,key),crop)|match key{
+                    Some(k) if k==i=>None,Some(k) if k>i=>Some(((path,Some(k-1)),crop)),_=>Some(((path,key),crop))
+                }).collect();
+                self.preview_profile=match self.preview_profile{Some(k) if k==i=>None,Some(k) if k>i=>Some(k-1),other=>other};self.save_preferences();self.queue_preview();}
+            close=true;
         }
-        self.preset_dialog=open;
-        if self.selected_preset.as_ref().is_some_and(|choice|!choice.matches_dimensions(&self.prefs.presets,&self.settings)){
-            self.selected_preset=None;
-        }
-        if previous_settings != self.settings {self.queue_preview();}
+        if close{self.preset_dialog=false;}
     }
 
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let l = self.language;
+        let settings=self.preview_settings().clone();
         ui.horizontal(|ui| {
             theme::section(ui, "image", l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(self.selected.is_some() && !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset,
+                if ui.add_enabled(self.selected.is_some() && !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings,
                     egui::Button::new(if self.preview.is_some() {
                         l.t("Vorschau aktualisieren", "Refresh preview")
                     } else { l.t("Vorschau erstellen", "Generate preview") })).clicked() {
@@ -727,22 +722,24 @@ impl ImageXar {
                 }
             });
         });
+        ui.label(RichText::new(format!("{}: {}",l.t("Ausgabeprofil","Output profile"),self.preview_name())).small().color(theme::CYAN));
         ui.separator();
-        let height = (ui.available_height() * 0.58).clamp(150.0, 520.0);
-        let format = if self.settings.format == Format::Png || self.settings.lossless && self.settings.format == Format::WebP {
-            self.settings.format.label().to_owned()
-        } else { format!("{}, {} %",self.settings.format.label(),self.settings.quality) };
+        let space=ui.available_height();
+        let height=(space*if space<540.0{0.43}else{0.58}).clamp(110.0,520.0);
+        let format = if settings.format == Format::Png || settings.lossless && settings.format == Format::WebP {
+            settings.format.label().to_owned()
+        } else { format!("{}, {} %",settings.format.label(),settings.quality) };
         let mut zoom = None;
-        let manual=self.settings.resize==Resize::Manual;
+        let manual=settings.resize==Resize::Manual;
         let selected=self.selected.and_then(|i|self.files.get(i)).cloned();
-        let mut crop=selected.as_ref().and_then(|p|self.crops.get(p)).copied().unwrap_or_default();
+        let mut crop=selected.as_ref().and_then(|p|self.crops.get(&(p.clone(),self.preview_profile))).copied().unwrap_or_default();
         let previous=crop;
-        let can_edit=!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset;
+        let can_edit=!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings;
         ui.columns(2, |cols| {
             let p = self.preview.as_ref();
             if manual {
                 if let Some(p)=p {
-                    crop_editor(&mut cols[0],&p.original,p.original_size,&self.settings,&mut crop,height,l,can_edit);
+                    crop_editor(&mut cols[0],&p.original,p.original_size,&settings,&mut crop,height,l,can_edit);
                 } else {
                     image_panel(&mut cols[0],l.t("Original","Original"),None,height,l.t("Bild auswählen","Select an image"));
                 }
@@ -754,7 +751,7 @@ impl ImageXar {
                 output, height, if self.selected.is_none(){l.t("Bild auswählen","Select an image")}else if self.busy()&&self.progress.1==0 {l.t("Vorschau wird erstellt …","Generating preview …")}else if self.preview_requested {l.t("Vorschau wird aktualisiert …","Updating preview …")}else{l.t("Vorschau aktualisieren","Refresh preview")}) { zoom=Some(true); }
         });
         if manual && crop!=previous {
-            if let Some(path)=selected{self.crops.insert(path,crop);}
+            if let Some(path)=selected{self.crops.insert((path,self.preview_profile),crop);}
             self.queue_preview();
         }
         if zoom.is_some() { self.zoom=zoom; }
@@ -793,7 +790,7 @@ impl ImageXar {
             ui.label(RichText::new("by RendoXar").font(theme::bold(12.0)).color(theme::TEXT));
             ui.separator();
             let label=if self.updater.available(){l.t("Update verfügbar","Update available")}else{l.t("Einstellungen","Settings")};
-            if ui.button(label).clicked(){self.system_settings=true;}
+            if ui.add_enabled(!busy&&!self.preset_dialog&&!self.confirm_move&&!self.confirm_reset,egui::Button::new(label)).clicked(){self.zoom=None;self.system_settings=true;}
             ui.separator();
             if busy {ui.spinner();}else {
                 let (r,_)=ui.allocate_exact_size(egui::vec2(13.0,13.0),egui::Sense::hover());
@@ -804,7 +801,7 @@ impl ImageXar {
             ui.add_sized([width,32.0],egui::Label::new(RichText::new(&status)
                 .color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if ui.add_enabled(!busy && !self.files.is_empty() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset,theme::primary(l.t("Konvertieren","Convert"))).clicked(){
+                if ui.add_enabled(!busy && !self.files.is_empty() && self.active_count()>0 && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings,theme::primary(l.t("Konvertieren","Convert"))).clicked(){
                     self.request_batch(ctx);
                 }
                 if ui.add_enabled(busy && self.progress.1>0,egui::Button::new(l.t("Abbrechen","Cancel")).min_size(egui::vec2(108.0,36.0))).clicked(){
@@ -817,6 +814,12 @@ impl ImageXar {
                 .text(format!("{} / {}",self.progress.0,self.progress.1)));
         }
     }
+}
+
+fn settings_summary(l:Language,s:&Settings)->String{
+    let dims=if s.resize==Resize::Original{l.t("Originalgröße","Original size").into()}else{format!("{} × {}",s.width,s.height)};
+    let quality=if s.format==Format::Png||(s.format==Format::WebP&&s.lossless){l.t("verlustfrei","lossless").into()}else{format!("{} %",s.quality)};
+    format!("{dims} · {} · {quality}",s.format.label())
 }
 
 fn resize_label(l: Language, mode: Resize) -> &'static str {
@@ -978,7 +981,7 @@ impl eframe::App for ImageXar {
         }
         self.poll_thumbnail(ctx);
         if self.banner.is_none() { self.banner=Some(chrome::banner(ctx)); }
-        if !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset {
+        if !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 let mut paths = Vec::new();
@@ -995,28 +998,30 @@ impl eframe::App for ImageXar {
                 l.t("Bildverarbeitung · Konvertieren · Anpassen · Optimieren","Image processing · Convert · Resize · Optimize"),l==Language::German);
         }
         egui::TopBottomPanel::bottom("footer").frame(theme::footer()).show(ctx, |ui| self.footer(ui, ctx));
-        egui::SidePanel::left("library").default_width(285.0).min_width(230.0).max_width(350.0)
+        let compact=ctx.screen_rect().width()<1200.0;
+        egui::SidePanel::left("library").default_width(285.0).min_width(if compact{210.0}else{230.0}).max_width(if compact{235.0}else{350.0})
             .resizable(true).frame(theme::panel()).show(ctx, |ui| self.library(ui));
-        egui::SidePanel::right("output").default_width(310.0).min_width(260.0).max_width(370.0)
+        egui::SidePanel::right("output").default_width(310.0).min_width(if compact{240.0}else{260.0}).max_width(if compact{275.0}else{370.0})
             .resizable(true).frame(theme::panel()).show(ctx, |ui| self.options(ui));
         egui::CentralPanel::default().frame(egui::Frame::default().fill(theme::WINDOW).inner_margin(16))
             .show(ctx, |ui| self.center(ui, ctx));
         if self.preset_dialog && !self.busy(){self.preset_window(ctx);}
         if self.confirm_move && !self.busy() {
             let l=self.language;
-            let mut confirm=false;let mut open=true;
-            egui::Window::new(l.t("Originale verschieben?","Move originals?")).open(&mut open)
-                .collapsible(false).resizable(false).show(ctx,|ui|{
-                ui.label(l.t("Nach erfolgreichem Export werden Originale in den gewählten Ordner verschoben. Die Quelldateien verschwinden aus ihrem bisherigen Ordner.","After successful export, originals are moved to the selected folder and removed from their former location."));
+            let mut confirm=false;
+            let modal=egui::Modal::new(egui::Id::new("confirm-move")).show(ctx,|ui|{
+                ui.set_width((ctx.screen_rect().width()-60.0).min(520.0));theme::heading(ui,l.t("Originale verschieben?","Move originals?"));
+                ui.label(l.t("Erst nach allen erfolgreichen, geprüften Ausgaben wird das jeweilige Original verschoben. Bei Fehler oder Abbruch bleibt es erhalten, sofern es noch nicht verschoben wurde.","Only after all outputs for an original succeed and verify is it moved. On failure or cancellation it is retained if not already moved."));
                 ui.label(format!("{} {}",self.files.len(),l.t("Bilder","images")));
-                if let Some(p)=&self.output {ui.label(format!("{}: {}",l.t("Ausgabe","Output"),p.display()));}
+                ui.label(format!("{} {}",self.active_count(),l.t("Ausgaben pro Original","outputs per original")));
+                egui::ScrollArea::vertical().max_height(160.0).show(ui,|ui|{for (_,p) in self.active_outputs(){if let Some(d)=p.output.as_ref().or(self.output.as_ref()){ui.label(format!("{}: {}",p.name,d.display()));}}});
                 if let Some(p)=&self.prefs.archive {ui.label(format!("{}: {}",l.t("Originale","Originals"),p.display()));}
                 ui.horizontal(|ui|{
                     if ui.add(theme::primary(l.t("Exportieren & verschieben","Export & move"))).clicked(){confirm=true;}
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_move=false;}
                 });
             });
-            if !open || confirm {self.confirm_move=false;}
+            if modal.should_close() || confirm {self.confirm_move=false;}
             if confirm {self.start_batch(ctx);}
         }
         if self.system_settings{
@@ -1052,10 +1057,10 @@ impl eframe::App for ImageXar {
             }
         }
         if self.confirm_reset && !self.busy(){
-            let l=self.language;let mut open=true;let mut reset=false;
-            egui::Window::new(l.t("Lokale Einstellungen entfernen?","Remove local settings?")).open(&mut open)
-                .collapsible(false).resizable(false).show(ctx,|ui|{
-                    ui.label(l.t("Löscht ImageXar-Vorlagen, Ordnerwahl, Sprache und Konvertierungseinstellungen einschließlich der Verschiebeoption. Bilder bleiben erhalten.","Deletes ImageXar presets, folder choices, language and conversion settings including the move option. Images are not touched."));
+            let l=self.language;let mut reset=false;
+            let modal=egui::Modal::new(egui::Id::new("confirm-reset")).show(ctx,|ui|{
+                ui.set_width((ctx.screen_rect().width()-60.0).min(500.0));theme::heading(ui,l.t("Lokale Einstellungen entfernen?","Remove local settings?"));
+                    ui.label(l.t("Löscht ImageXar-Ausgabeprofile, Ordnerwahl, Sprache und Konvertierungseinstellungen einschließlich der Verschiebeoption. Bilder bleiben erhalten.","Deletes ImageXar output profiles, folder choices, language and conversion settings including the move option. Images are not touched."));
                     ui.horizontal(|ui|{
                         if ui.button(l.t("Einstellungen entfernen","Remove settings")).clicked(){reset=true;}
                         if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_reset=false;}
@@ -1064,7 +1069,7 @@ impl eframe::App for ImageXar {
             if reset {
                 match Preferences::remove_local(){
                     Ok(())=>{
-                        self.prefs=Preferences::default();self.output=None;self.move_original=false;
+                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.output=None;self.move_original=false;self.preview_profile=None;self.crops.clear();
                         self.language=Language::German;
                         self.settings=Settings::default();self.recursive=false;self.selected_preset=None;
                         self.preferences_unsaved=false;
@@ -1075,9 +1080,9 @@ impl eframe::App for ImageXar {
                 }
                 self.confirm_reset=false;
             }
-            if !open{self.confirm_reset=false;}
+            if modal.should_close(){self.confirm_reset=false;}
         }
-        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move && !self.confirm_reset {
+        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move && !self.confirm_reset && !self.system_settings {
             if self.selected.is_none(){
                 self.preview_requested=false;
                 self.preview_due=None;

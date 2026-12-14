@@ -35,6 +35,26 @@ impl PresetChoice {
     }
 }
 
+/// Full output configuration; None uses the global output folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputProfile {
+    pub name: String,
+    pub settings: processing::Settings,
+    pub output: Option<PathBuf>,
+    pub suffix: String,
+    pub enabled: bool,
+}
+pub const MAX_PROFILES:usize=32;
+pub fn validate_profile(p:&OutputProfile)->Result<()> {
+    if p.name.trim().is_empty() || p.name.chars().count()>80 {
+        return Err("Profile name must contain 1–80 characters.".into());
+    }
+    processing::dimensions_ok(p.settings.width,p.settings.height)?;
+    if !(1..=100).contains(&p.settings.quality){return Err("Quality must be 1–100.".into());}
+    processing::validate_suffix(&p.suffix)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -47,6 +67,10 @@ pub struct Preferences {
     pub settings: processing::Settings,
     pub recursive: bool,
     pub selected_preset: Option<PresetChoice>,
+    pub profiles: Vec<OutputProfile>,
+    pub profiles_migrated: bool,
+    pub quick_disabled: bool,
+    pub quick_suffix: String,
 }
 
 fn config_root() -> Result<PathBuf> {
@@ -108,6 +132,20 @@ impl Preferences {
         if prefs.selected_preset.as_ref().is_some_and(|choice|!choice.matches_dimensions(&prefs.presets,&prefs.settings)) {
             prefs.selected_preset=None;
         }
+        if !prefs.profiles_migrated {
+            // Preserve legacy presets, using the last known conversion settings for fields
+            // that the older dimension-only format never stored. No extra output is enabled.
+            for old in &prefs.presets {
+                if prefs.profiles.iter().any(|p|p.name.eq_ignore_ascii_case(&old.name)){continue;}
+                let mut settings=prefs.settings.clone();
+                settings.width=old.width;settings.height=old.height;
+                if settings.resize==processing::Resize::Original{settings.resize=processing::Resize::Fit;}
+                prefs.profiles.push(OutputProfile{name:old.name.clone(),settings,..Default::default()});
+            }
+            prefs.profiles_migrated=true;
+        }
+        for p in &prefs.profiles {validate_profile(p)?;}
+        processing::validate_suffix(&prefs.quick_suffix)?;
         Ok(prefs)
     }
     pub fn load() -> Result<Self> {
@@ -179,6 +217,20 @@ pub fn validate(p: &Preset) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dimension_presets_migrate_without_enabling_extra_outputs() {
+        let old=Preferences::parse(br#"{"presets":[{"name":"Cover","width":800,"height":1200}],"settings":{"quality":75},"move_original":true}"#).unwrap();
+        assert_eq!(old.profiles.len(),1);
+        assert_eq!(old.profiles[0].settings.width,800);
+        assert_eq!(old.profiles[0].settings.quality,75);
+        assert!(!old.profiles[0].enabled);
+        assert!(!old.quick_disabled && old.move_original);
+        let mut edited=old;edited.profiles[0].name="New cover".into();
+        edited.profiles[0].enabled=true;edited.profiles[0].suffix="-cover".into();
+        let next=Preferences::parse(&serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert_eq!(next.profiles,edited.profiles);
+        assert_eq!(next.presets.len(),1);
+    }
     #[test]
     fn migration_preserves_presets_and_does_not_remove_other_files(){
         let root=std::env::temp_dir().join(format!("imagexar-migration-{}-{}",std::process::id(),

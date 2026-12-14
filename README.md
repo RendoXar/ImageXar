@@ -25,12 +25,16 @@ ImageXar is a portable Windows utility for preparing images for websites, digita
 | Import | Files, folders, drag and drop, optional subfolders |
 | Convert | WebP (lossy or lossless), JPEG, PNG |
 | Resize | Original dimensions, proportional fit, centered crop, interactive crop, padding |
-| Presets | Built-in and named custom dimensions, independent preset selection |
+| Output profiles | Full named configurations, optional independent folders and filename suffixes; quick output |
 | Preview | Original and actual encoded output, dimensions, file sizes and savings |
-| Batch export | Shared output configuration, per-file results, cancellation between images |
+| Batch export | Multiple independent outputs from one original, per-profile results, cancellation between outputs |
 | Originals | Optional relocation after verified export and verified original copy |
 
 Interactive crop selections are independent for each image. Images without a manual selection use the centered crop.
+
+## Output profiles and multi-export
+
+Select one or more output profiles, or use Quick output for an ad-hoc conversion. Each profile stores dimensions, resize, format, quality, optional destination and filename suffix. Profiles without a destination use the default output folder. Each output is calculated from the captured original; only after all outputs verify can the original be moved to the shared originals folder. Partial failures retain successful exports and the source. Legacy dimension presets are copied into disabled profiles using the last saved conversion settings. New profiles are disabled until selected. Settings and confirmation dialogs stay centered inside the main application.
 
 ## Download and use
 
@@ -53,7 +57,7 @@ Replace `YOUR-DOWNLOADED-FILE.zip` with the actual name of the downloaded ZIP.
 
 Normal conversion leaves the originals in place. Optional relocation requires a separate original destination, different from the output and the source directory. Since version 0.4.4, the relocation switch is remembered across restarts; it defaults to off for new installations and older preferences. Every relocation batch still requires explicit confirmation.
 
-ImageXar reserves new filenames without overwriting existing files. It checks the export and compares the original copy byte-for-byte before removing the source. If relocation fails, the export is retained and the error is reported. Do not edit or replace source files concurrently. Filesystem timestamps and permissions are not guaranteed to be preserved.
+ImageXar reserves new filenames without overwriting existing files. It verifies all requested exports and compares the original copy byte-for-byte before removing the source. Cancellation or partial failure retains the original if not already moved; completed exports remain. If relocation fails, the export is retained and the error is reported. Do not edit or replace source files concurrently. Filesystem timestamps and permissions are not guaranteed to be preserved.
 
 ## Formats and limits
 
@@ -73,7 +77,7 @@ Open **Settings** in the footer to check for published releases. Optional startu
 
 ## Local data and privacy
 
-Settings are stored in `%APPDATA%\RendoXar\ImageXar\settings.json`. This includes presets, selected directories, conversion options, language and the relocation switch. Preview textures and crop selections stay in memory.
+Settings are stored in `%APPDATA%\RendoXar\ImageXar\settings.json`. This includes output profiles, selected directories, conversion options, language and the relocation switch. Preview textures and crop selections stay in memory.
 
 No telemetry or accounts. Optional update checks contact GitHub; no image files are uploaded. No persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](https://github.com/RendoXar/ImageXar/blob/main/docs/XAR-CLEAN-STORAGE.md).
 

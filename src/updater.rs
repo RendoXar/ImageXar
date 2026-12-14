@@ -134,26 +134,15 @@ impl Updater{
     }
 }
 
-/// Native child viewport, embedded fallback on platforms that do not support it.
-pub fn settings_window(ctx:&egui::Context,open:&mut bool,title:&str,mut contents:impl FnMut(&mut egui::Ui)){
+/// Centered in-app settings dialog, with no second Windows viewport.
+pub fn settings_window(ctx:&egui::Context,open:&mut bool,_title:&str,mut contents:impl FnMut(&mut egui::Ui)){
     if !*open{return;}
-    let mut keep=true;
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("xar-system-settings"),
-        egui::ViewportBuilder::default().with_title(title).with_icon(crate::theme::window_icon())
-            .with_inner_size([500.0,570.0]).with_min_inner_size([420.0,380.0]),
-        |child,class|{
-            if class==egui::ViewportClass::Embedded{
-                egui::Window::new(title).open(&mut keep).default_width(470.0).show(child,|ui|{
-                    egui::ScrollArea::vertical().show(ui,|ui|contents(ui));
-                });
-            }else{
-                if child.input(|i|i.viewport().close_requested()){keep=false;}
-                egui::CentralPanel::default().frame(egui::Frame::default().fill(crate::theme::WINDOW).inner_margin(18)).show(child,|ui|{
-                    egui::ScrollArea::vertical().show(ui,|ui|contents(ui));
-                });
-            }
-        });
-    *open=keep;
+    let response=egui::Modal::new(egui::Id::new("xar-system-settings")).show(ctx,|ui|{
+        ui.set_width((ctx.screen_rect().width()-60.0).min(520.0));
+        egui::ScrollArea::vertical().max_height((ctx.screen_rect().height()-90.0).max(180.0))
+            .show(ui,|ui|contents(ui));
+    });
+    if response.should_close(){*open=false;}
 }
 
 fn write_new(path:&Path,bytes:&[u8])->Result<()>{

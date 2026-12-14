@@ -25,19 +25,23 @@ ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern f�
 | Import | Dateien, Ordner, Drag-and-drop, optionale Unterordner |
 | Konvertierung | WebP (verlustbehaftet oder verlustfrei), JPEG, PNG |
 | Größenanpassung | Originalabmessungen, proportionales Einpassen, zentrierter oder interaktiver Zuschnitt, Auffüllen |
-| Vorlagen | Standardgrößen, eigene benannte Abmessungen, eindeutige Vorlagenauswahl |
+| Ausgabeprofile | Vollständige benannte Profile mit Abmessungen, Format, Qualität, Zielordner und optionalem Dateinamenszusatz; individuelle Direktausgabe |
 | Vorschau | Original und tatsächlich kodierte Ausgabe, Abmessungen, Dateigrößen und Ersparnis |
-| Stapelverarbeitung | Gemeinsame Ausgabekonfiguration, Ergebnisse je Datei, Abbruch zwischen Bildern |
+| Stapelverarbeitung | Mehrere aktive Ausgabeprofile aus demselben Original, profilbezogene Ergebnisse, Abbruch zwischen Ausgaben |
 | Originale | Optionale Verschiebung nach geprüftem Export und geprüfter Originalkopie |
 
-Interaktive Bildausschnitte sind je Bild unabhängig. Ohne manuelle Auswahl wird ein zentrierter Ausschnitt verwendet.
+Interaktive Bildausschnitte sind je Bild und Ausgabeprofil unabhängig. Ohne manuelle Auswahl wird ein zentrierter Ausschnitt verwendet.
+
+## Ausgabeprofile und Mehrfach-Export
+
+Die kompakte Ausgabespalte enthält die Direktausgabe und die gespeicherten Profile. Aktiviere die gewünschten Ausgaben per Checkbox und wähle für die Vorschau das betreffende Profil. Über Bearbeiten öffnet sich ein zentrierter Dialog im Hauptfenster. Profile ohne eigenen Zielordner nutzen den Standard-Zielordner. Der Originalordner gilt für den gesamten Auftrag. Neue Profile und automatisch übernommene alte Abmessungsvorlagen sind zunächst deaktiviert; deren übrige Werte werden aus den zuletzt gespeicherten Konvertierungseinstellungen übernommen. Dateinamenszusätze dürfen ASCII-Buchstaben, Ziffern, Bindestriche und Unterstriche enthalten. Namenskonflikte werden wie bisher nummeriert. Die Programmeinstellungen und Sicherheitsabfragen öffnen sich ebenfalls innerhalb des Hauptfensters.
 
 ## Download und Bedienung
 
 1. Windows-x64-ZIP aus dem [aktuellen Release](https://github.com/RendoXar/ImageXar/releases/latest) herunterladen.
 2. ZIP mit der veröffentlichten SHA-256-Prüfsumme vergleichen, entpacken und `ImageXar.exe` starten.
-3. Bilder hinzufügen, Abmessungen, Größenanpassung, Ausgabeformat und Qualität wählen.
-4. Zielordner festlegen, Vorschau prüfen und Konvertierung starten.
+3. Bilder hinzufügen, Direktausgabe oder gewünschte Ausgabeprofile aktivieren und bei Bedarf bearbeiten.
+4. Zielordner und Vorschau prüfen, dann Konvertierung starten.
 
 Die fertige EXE benötigt weder Rust noch einen Installer. Sie ist nicht digital signiert; Windows kann deshalb eine Sicherheitswarnung anzeigen. Nur Pakete aus vertrauenswürdigen Quellen ausführen.
 
@@ -53,7 +57,7 @@ Get-FileHash -LiteralPath '.\YOUR-DOWNLOADED-FILE.zip' -Algorithm SHA256
 
 Bei normaler Konvertierung bleiben die Originale an ihrem bisherigen Ort. Die optionale Verschiebung benötigt einen separaten Originalordner, der weder Ausgabe- noch Quellordner sein darf. Seit Version 0.4.4 wird die Verschiebeoption dauerhaft gespeichert. Bei Neuinstallationen und älteren Einstellungen ist sie zunächst deaktiviert. Jeder Stapel mit Originalverschiebung erfordert weiterhin eine ausdrückliche Bestätigung.
 
-ImageXar legt neue Dateinamen an, ohne vorhandene Dateien zu überschreiben. Vor dem Entfernen der Quelle werden der Export und die Originalkopie bytegenau geprüft. Bei einem Verschiebefehler bleibt der Export erhalten und der Fehler wird gemeldet. Quelldateien während der Verarbeitung nicht anderweitig bearbeiten oder ersetzen. Dateisystem-Zeitstempel und Berechtigungen werden nicht garantiert übernommen.
+ImageXar legt neue Dateinamen an, ohne vorhandene Dateien zu überschreiben. Vor dem Entfernen der Quelle werden alle vorgesehenen Exporte und die Originalkopie bytegenau geprüft. Bei Teilfehlern oder rechtzeitigem Abbruch bleibt das Original erhalten; erfolgreiche Ausgaben bleiben bestehen. Bei einem Verschiebefehler bleibt der Export erhalten und der Fehler wird gemeldet. Quelldateien während der Verarbeitung nicht anderweitig bearbeiten oder ersetzen. Dateisystem-Zeitstempel und Berechtigungen werden nicht garantiert übernommen.
 
 ## Formate und Grenzen
 
@@ -73,7 +77,7 @@ EXIF-Ausrichtung wird berücksichtigt. EXIF-, XMP- und ICC-Daten der Quelle werd
 
 ## Lokale Daten und Datenschutz
 
-Einstellungen werden unter `%APPDATA%\RendoXar\ImageXar\settings.json` gespeichert. Dazu gehören Vorlagen, Ordnerwahl, Konvertierungsoptionen, Sprache und die Verschiebeoption. Vorschauen und Bildausschnitte bleiben im Arbeitsspeicher.
+Einstellungen werden unter `%APPDATA%\RendoXar\ImageXar\settings.json` gespeichert. Dazu gehören Ausgabeprofile, Ordnerwahl, Konvertierungsoptionen, Sprache und die Verschiebeoption. Vorschauen und Bildausschnitte bleiben im Arbeitsspeicher.
 
 Keine Telemetrie oder Benutzerkonten. Optionale Updateprüfungen kontaktieren GitHub; Bilder werden nicht übertragen. Keine dauerhaften Vorschaucaches, anwendungseigenen Registry-Einträge, Hintergrunddienste oder permanenten Protokolle. Der ausdrückliche Einstellungsreset entfernt ImageXar-Einstellungen, nicht Bilder oder andere Xar-Anwendungen. Siehe [Xar Clean Storage Standard](https://github.com/RendoXar/ImageXar/blob/main/docs/XAR-CLEAN-STORAGE.md).
 

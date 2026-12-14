@@ -325,9 +325,177 @@ pub fn export_with_crop(path: &Path, output: &Path, archive: Option<&Path>, s: &
     Ok(result)
 }
 
+/// Optional filename suffix, restricted to portable filename characters.
+pub fn validate_suffix(s:&str)->Result<()> {
+    if s.len()>48 || !s.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-' || b==b'_'){
+        return Err("Suffix: up to 48 ASCII letters, digits, hyphens or underscores.".into());
+    }
+    Ok(())
+}
+#[derive(Clone)]
+pub struct OutputJob {
+    pub name:String,
+    pub output:PathBuf,
+    pub settings:Settings,
+    pub suffix:String,
+    pub crop:CropSelection,
+}
+pub struct MultiExport {
+    pub outputs:Vec<Result<PathBuf>>,
+    pub original:Option<PathBuf>,
+    pub move_error:Option<String>,
+    pub cancelled:bool,
+}
+fn file_digest(path:&Path)->Result<[u8;32]> {
+    use sha2::{Digest,Sha256};
+    use std::io::Read;
+    let mut file=fs::File::open(path)?;
+    let mut hash=Sha256::new();
+    let mut buf=[0u8;65536];
+    loop {let n=file.read(&mut buf)?;if n==0{break;}hash.update(&buf[..n]);}
+    Ok(hash.finalize().into())
+}
+
+/// All outputs use a single captured original. Retain the source on partial
+/// failure or cancellation; never overwrite existing output or archive files.
+pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:impl Fn()->bool)->Result<MultiExport>{
+    use sha2::{Digest,Sha256};
+    use std::io::Read;
+    if jobs.is_empty(){return Err("No active output profiles.".into());}
+    let archive=archive.map(Path::canonicalize).transpose()?;
+    let source_dir=path.parent().ok_or("Source has no parent directory")?.canonicalize()?;
+    let mut destinations=Vec::with_capacity(jobs.len());
+    for job in jobs {
+        validate_suffix(&job.suffix)?;
+        let dir=job.output.canonicalize()?;
+        if !dir.is_dir(){return Err("Output folder must exist.".into());}
+        if archive.as_ref().is_some_and(|a|a==&dir || a==&source_dir || !a.is_dir()){
+            return Err("Original destination must differ from all output and source folders.".into());
+        }
+        destinations.push(dir);
+    }
+    let meta=fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len()>MAX_BYTES{return Err("Source is not a regular file or exceeds the 64 MiB limit.".into());}
+    let mut options=OpenOptions::new();options.read(true);
+    #[cfg(windows)]
+    {use std::os::windows::fs::OpenOptionsExt;options.share_mode(1);}
+    let mut source_file=options.open(path)?;
+    let mut original=Vec::new();
+    (&mut source_file).take(MAX_BYTES+1).read_to_end(&mut original)?;
+    if original.len() as u64>MAX_BYTES{return Err("Source exceeds the 64 MiB limit.".into());}
+    let source=decode(ImageReader::new(std::io::Cursor::new(&original)).with_guessed_format()?)?;
+    let mut result=MultiExport{outputs:Vec::new(),original:None,move_error:None,cancelled:false};
+    let mut verified:Vec<(PathBuf,[u8;32])>=Vec::new();
+    for (job,dir) in jobs.iter().zip(destinations) {
+        if cancel(){result.cancelled=true;break;}
+        let output=(||->Result<PathBuf>{
+            let transformed=transform_with_crop(&source,&job.settings,job.crop)?;
+            let bytes=encode(&transformed,&job.settings)?;
+            let decoded=image::load_from_memory(&bytes)?;
+            if (decoded.width(),decoded.height())!=(transformed.width(),transformed.height()){
+                return Err("Export dimensions did not verify.".into());
+            }
+            drop(decoded);drop(transformed);
+            let mut stem=path.file_stem().unwrap_or_else(||std::ffi::OsStr::new("image")).to_os_string();
+            stem.push(&job.suffix);stem.push(".placeholder");
+            let dest=write_new(&path.with_file_name(stem),&dir,job.settings.format.extension(),&bytes)?;
+            let hash:[u8;32]=Sha256::digest(&bytes).into();
+            if file_digest(&dest)?!=hash{return Err("Export verification failed. Original retained.".into());}
+            verified.push((dest.clone(),hash));
+            Ok(dest)
+        })();
+        result.outputs.push(output);
+    }
+    result.cancelled|=cancel();
+    if let Some(archive)=archive {
+        if !result.cancelled && result.outputs.len()==jobs.len() && result.outputs.iter().all(|r|r.is_ok()){
+            let moved=(||->Result<Option<PathBuf>>{
+                for (dest,hash) in &verified {
+                    if file_digest(dest)?!=*hash{return Err("Export changed before archiving. Original retained.".into());}
+                }
+                if fs::read(path)?!=original{return Err("Source changed during export. Original retained.".into());}
+                if cancel(){return Ok(None);}
+                let dest=write_unique(path,&archive,path.extension().unwrap_or_default(),&original)?;
+                if fs::read(&dest)?!=original{return Err("Original copy did not verify. Source retained.".into());}
+                drop(source_file);
+                if fs::read(path)?!=original{return Err("Source changed after copying. Both files retained.".into());}
+                if cancel(){return Ok(None);}
+                fs::remove_file(path)?;
+                Ok(Some(dest))
+            })();
+            match moved{Ok(Some(dest))=>result.original=Some(dest),Ok(None)=>result.cancelled=true,
+                Err(e)=>result.move_error=Some(e.to_string())}
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multi_export_original_pixels_suffix_and_safe_archive(){
+        let root=std::env::temp_dir().join(format!("imagexar-multi-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let out=root.join("out");let archive=root.join("archive");
+        fs::create_dir_all(&out).unwrap();fs::create_dir(&archive).unwrap();
+        let src=root.join("source.png");
+        DynamicImage::new_rgba8(40,20).save(&src).unwrap();
+        let original=fs::read(&src).unwrap();
+        let job=|name:&str,w,h|OutputJob{name:name.into(),output:out.clone(),settings:Settings{width:w,height:h,format:Format::Png,..Default::default()},suffix:name.into(),crop:Default::default()};
+        let jobs=vec![job("-small",10,10),job("-large",40,20)];
+        let mut bad=jobs.clone();bad[1].settings.width=0;
+        let partial=export_many(&src,&bad,Some(&archive),||false).unwrap();
+        assert!(partial.outputs[0].is_ok() && partial.outputs[1].is_err());
+        assert_eq!(fs::read(&src).unwrap(),original);
+        assert!(fs::read_dir(&archive).unwrap().next().is_none());
+        let stopped=export_many(&src,&jobs,Some(&archive),||true).unwrap();
+        assert!(stopped.cancelled && stopped.outputs.is_empty() && src.exists());
+        let done=export_many(&src,&jobs,Some(&archive),||false).unwrap();
+        assert!(done.outputs.iter().all(|r|r.is_ok()));
+        assert_eq!(image::open(done.outputs[0].as_ref().unwrap()).unwrap().width(),10);
+        assert_eq!(image::open(done.outputs[1].as_ref().unwrap()).unwrap().width(),40);
+        assert_eq!(done.outputs[0].as_ref().unwrap().file_name().unwrap(),"source-small-1.png");
+        assert_eq!(fs::read(done.original.unwrap()).unwrap(),original);
+        assert!(!src.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn invalid_suffix_and_archive_conflicts_are_rejected(){
+        assert!(validate_suffix("../escape").is_err());
+        assert!(validate_suffix("-cover_2").is_ok());
+        let root=std::env::temp_dir().join(format!("imagexar-multi-conflict-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let out=root.join("out");fs::create_dir_all(&out).unwrap();
+        let src=root.join("source.png");DynamicImage::new_rgba8(40,20).save(&src).unwrap();
+        let jobs=vec![OutputJob{name:"One".into(),output:out.clone(),settings:Default::default(),suffix:String::new(),crop:Default::default()}];
+        assert!(export_many(&src,&jobs,Some(&out),||false).is_err());
+        assert!(export_many(&src,&jobs,Some(&root),||false).is_err());
+        assert!(src.exists()&&fs::read_dir(&out).unwrap().next().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn multi_export_independent_crops_and_destinations_and_mid_batch_cancel(){
+        use std::cell::Cell;
+        let root=std::env::temp_dir().join(format!("imagexar-multi-crop-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let a=root.join("a");let b=root.join("b");let archive=root.join("archive");
+        fs::create_dir_all(&a).unwrap();fs::create_dir(&b).unwrap();fs::create_dir(&archive).unwrap();
+        let src=root.join("source.png");
+        DynamicImage::ImageRgba8(RgbaImage::from_fn(40,20,|x,_|if x<20{Rgba([255,0,0,255])}else{Rgba([0,0,255,255])})).save(&src).unwrap();
+        let s=Settings{width:10,height:10,resize:Resize::Manual,format:Format::Png,..Default::default()};
+        let job=|name:&str,dir:PathBuf,x|OutputJob{name:name.into(),output:dir,settings:s.clone(),suffix:String::new(),crop:CropSelection{x,y:0.5,scale:0.5}};
+        let jobs=vec![job("Left",a.clone(),0.0),job("Right",b.clone(),1.0)];
+        let calls=Cell::new(0);
+        let stopped=export_many(&src,&jobs,Some(&archive),||{let n=calls.get()+1;calls.set(n);n>=2}).unwrap();
+        assert!(stopped.cancelled&&stopped.outputs.len()==1&&src.exists());
+        assert!(fs::read_dir(&b).unwrap().next().is_none()&&fs::read_dir(&archive).unwrap().next().is_none());
+        let result=export_many(&src,&jobs,None,||false).unwrap();
+        let left=result.outputs[0].as_ref().unwrap();let right=result.outputs[1].as_ref().unwrap();
+        assert_eq!(left.parent().unwrap(),a.canonicalize().unwrap());
+        assert_eq!(right.parent().unwrap(),b.canonicalize().unwrap());
+        assert_eq!(image::open(left).unwrap().to_rgba8().get_pixel(5,5).0,[255,0,0,255]);
+        assert_eq!(image::open(right).unwrap().to_rgba8().get_pixel(5,5).0,[0,0,255,255]);
+        assert!(src.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn manual_crop_uses_selected_pixels_and_exact_dimensions() {
         let source=DynamicImage::ImageRgba8(RgbaImage::from_fn(400,200,|x,_|
