@@ -78,15 +78,6 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-pub fn panel() -> egui::Frame {
-    egui::Frame::default().fill(PANEL).inner_margin(16).stroke(Stroke::new(1.0_f32, BORDER))
-}
-
-pub fn footer() -> egui::Frame {
-    egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(16, 10))
-        .stroke(Stroke::new(1.0_f32, BORDER))
-}
-
 pub fn seamless(x:i8,y:i8)->egui::Frame{
     egui::Frame::default().fill(WINDOW).inner_margin(egui::Margin::symmetric(x,y))
 }

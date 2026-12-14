@@ -31,7 +31,7 @@ fn button(ui:&mut egui::Ui,rect:Rect,id:&str,label:&str,kind:&str,maximized:bool
 }
 
 pub fn show(ctx:&egui::Context,product:&str,version:&str,german:bool){
-    egui::TopBottomPanel::top("xar_header").exact_height(HEIGHT)
+    egui::TopBottomPanel::top("xar_header").show_separator_line(false).exact_height(HEIGHT)
         .frame(egui::Frame::default().fill(theme::WINDOW)).show(ctx,|ui|{
         let (r,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),HEIGHT),Sense::hover());
         let p=ui.painter();

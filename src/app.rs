@@ -165,6 +165,15 @@ fn filename(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
+/// Human-readable only; preserve canonical paths for every filesystem operation.
+fn display_path(path:&Path)->String{
+    let text=path.to_string_lossy();
+    if let Some(rest)=text.strip_prefix(r"\\?\UNC\"){format!(r"\\{rest}")}
+    else if let Some(rest)=text.strip_prefix(r"\\?\"){
+        if rest.as_bytes().get(1)==Some(&b':'){rest.to_owned()}else{text.into_owned()}
+    }else{text.into_owned()}
+}
+
 fn size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 { format!("{:.1} MB", bytes as f64 / 1048576.0) }
     else if bytes >= 1024 { format!("{:.1} KB", bytes as f64 / 1024.0) }
@@ -233,6 +242,19 @@ impl ImageXar {
         let ids=self.prefs.export_keys().iter().filter_map(|k|self.profile_ids.get(k).copied()).collect::<Vec<_>>();
         if let Err(e)=self.job.set_active(&ids){self.set_status(e.to_string(),true);}
         self.findings.clear();
+    }
+    /// Change the resize method only for the selected image/profile output.
+    fn change_output_resize(&mut self,key:&OutputKey,resize:Resize)->processing::Result<()>{
+        let mut config=self.job.output(key).ok_or("Unknown planned output")?.config().clone();
+        if config.settings.resize==resize{return Ok(());}
+        config.settings.resize=resize;
+        self.job.override_output(key,config)?;
+        self.findings.clear();self.queue_preview();
+        Ok(())
+    }
+    fn next_unconfirmed_crop(&self)->Option<OutputKey>{
+        self.job.active_keys().find(|key|self.job.output(key).is_some_and(|p|
+            p.config().settings.resize==Resize::Manual&&!p.confirmed())).cloned()
     }
     fn current_key(&self)->Option<OutputKey>{
         let source=self.selected.and_then(|i|self.files.get(i))?.clone();
@@ -537,7 +559,7 @@ impl ImageXar {
                             self.progress=(progress.processed(),progress.total);
                             let name=format!("{} · {}",filename(&key.source),self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default());
                             let line=match state{
-                                OutputState::Succeeded(r)=>Some((format!("{name}: {}",r.path.display()),false)),
+                                OutputState::Succeeded(r)=>Some((format!("{name}: {}",display_path(&r.path)),false)),
                                 OutputState::Failed(e)|OutputState::Invalidated(_,e)=>Some((format!("{name}: {e}"),true)),
                                 OutputState::NotRun=>Some((format!("{name}: {}",self.language.t("Nicht ausgeführt","Not run")),false)),
                                 OutputState::Running=>{self.set_status(name,false);None},
@@ -673,7 +695,7 @@ impl ImageXar {
                         }
                         let thumb = self.thumbs.get(path).and_then(|v| v.as_ref());
                         let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 60.0), egui::Sense::click());
-                        let hit = hit.on_hover_text(path.display().to_string());
+                        let hit = hit.on_hover_text(display_path(path));
                         let selected = self.selected == Some(i);
                         let p = ui.painter();
                         p.rect(r, 7, if selected || hit.hovered() { egui::Color32::from_rgb(25, 38, 45) } else { egui::Color32::from_rgb(24, 30, 35) },
@@ -763,7 +785,7 @@ impl ImageXar {
                 if !self.thumbs.contains_key(path)&&self.thumb_next.is_none(){self.thumb_next=Some(path.clone());}
                 let selected=self.selected==Some(i);
                 let (r,hit)=ui.allocate_exact_size(egui::vec2(68.0,44.0),egui::Sense::click());
-                let hit=hit.on_hover_text(path.display().to_string());
+                let hit=hit.on_hover_text(display_path(path));
                 let painter=ui.painter();
                 painter.rect_filled(r,4,theme::FIELD);
                 if let Some(t)=self.thumbs.get(path).and_then(|v|v.as_ref()){
@@ -807,7 +829,7 @@ impl ImageXar {
             for finding in &self.findings{
                 let target=match &finding.scope{
                     Scope::Output(key)=>format!("{} · {}",filename(&key.source),self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default()),
-                    Scope::Source(path)|Scope::Directory(path)=>path.display().to_string(),
+                    Scope::Source(path)|Scope::Directory(path)=>display_path(path),
                     Scope::Archive=>l.t("Originalordner","Originals folder").into(),
                     Scope::Job=>l.t("Auftrag","Job").into(),
                 };
@@ -865,39 +887,76 @@ impl ImageXar {
     fn results_workspace(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
         let l=self.language;
         theme::heading(ui,l.t("Ergebnisse","Results"));
-        ui.label(RichText::new(&self.status).color(if self.status_error{theme::ERROR}else{theme::MUTED}));
-        ui.horizontal_wrapped(|ui|{
-            if ui.add_enabled(!self.busy()&&!self.worker_failed&&self.report.as_ref().is_some_and(|r|r.can_retry()),
-                egui::Button::new(l.t("Offene Ausgaben wiederholen","Retry unfinished outputs"))).clicked(){self.request_retry(ctx);}
-            if ui.add_enabled(!self.busy()&&(self.report.is_some()||self.worker_failed),
-                egui::Button::new(l.t("Neuen Auftrag beginnen","Start new job"))).clicked(){self.new_job();}
-        });
+        if self.executing||self.worker_failed||self.report.is_none(){
+            ui.label(RichText::new(&self.status).color(if self.status_error{theme::ERROR}else{theme::MUTED}));
+        }
+        if !self.busy()&&!self.worker_failed&&self.report.as_ref().is_some_and(|r|r.can_retry()){
+            if ui.button(l.t("Offene Ausgaben wiederholen","Retry unfinished outputs")).clicked(){self.request_retry(ctx);}
+        }
         egui::ScrollArea::vertical().id_salt("results-workspace").auto_shrink([false,false]).show(ui,|ui|{
+            ui.set_max_width(920.0);
             if self.executing||self.worker_failed{
                 for (name,error) in &self.results{ui.label(RichText::new(name).color(if *error{theme::ERROR}else{theme::TEXT}));}
             }else if let Some(report)=&self.report{
                 let p=report.progress;
-                ui.label(format!("{} / {} {} · {} {} · {} {}",p.successful,p.total,l.t("erfolgreich","successful"),p.failed,l.t("Fehler","failed"),p.not_run,l.t("offen","not run")));
-                for source in &report.sources{
-                    ui.add_space(8.0);ui.label(RichText::new(filename(&source.source)).strong());
-                    for output in &source.outputs{
-                        let (detail,color)=match &output.state{
-                            OutputState::Succeeded(r)=>(r.path.display().to_string(),theme::SUCCESS),
-                            OutputState::Failed(e)=>(e.clone(),theme::ERROR),
-                            OutputState::Invalidated(r,e)=>(format!("{}: {e}",r.path.display()),theme::ERROR),
-                            OutputState::NotRun=>(l.t("Nicht ausgeführt","Not run").into(),theme::MUTED),
-                            _=>(l.t("Ausstehend","Pending").into(),theme::MUTED),
-                        };
-                        ui.label(RichText::new(format!("{}: {detail}",output.config.name)).color(color));
+                ui.horizontal_wrapped(|ui|{
+                    for (n,label,color) in [
+                        (p.successful,l.t("Erfolgreich","Successful"),theme::SUCCESS),
+                        (p.failed,l.t("Fehler","Failed"),if p.failed>0{theme::ERROR}else{theme::MUTED}),
+                        (p.not_run,l.t("Offen","Not run"),if p.not_run>0{theme::WARNING}else{theme::MUTED}),
+                    ]{
+                        ui.vertical(|ui|{
+                            ui.set_min_width(92.0);
+                            ui.label(RichText::new(n.to_string()).font(theme::bold(25.0)).color(color));
+                            ui.label(RichText::new(label).small().color(theme::MUTED));
+                        });
+                        ui.add_space(18.0);
                     }
-                    let archive=match &source.archive{
-                        ArchiveState::NotRequested=>l.t("Original nicht verschoben","Original not moved").into(),
-                        ArchiveState::Retained=>l.t("Original erhalten","Original retained").into(),
-                        ArchiveState::Archived(p)=>format!("{}: {}",l.t("Archiviert","Archived"),p.display()),
-                        ArchiveState::Failed(e)=>format!("{}: {e}",l.t("Archivierungsfehler – Original erhalten","Archive error – original retained")),
-                    };
-                    ui.label(RichText::new(archive).color(if matches!(source.archive,ArchiveState::Failed(_)){theme::ERROR}else{theme::MUTED}));
-                    if let Some(error)=&source.retry_error{ui.label(RichText::new(error).color(theme::ERROR));}
+                    if report.cancelled{ui.label(RichText::new(l.t("Abgebrochen","Cancelled")).color(theme::WARNING));}
+                });
+                ui.add_space(14.0);
+                for source in &report.sources{
+                    ui.push_id(&source.source,|ui|{
+                        ui.label(RichText::new(filename(&source.source)).strong()).on_hover_text(display_path(&source.source));
+                        ui.add_space(3.0);
+                        for output in &source.outputs{
+                            ui.push_id(output.key.profile,|ui|{
+                                ui.horizontal_wrapped(|ui|{
+                                    let (label,color)=match &output.state{
+                                        OutputState::Succeeded(_)=>(l.t("Erfolgreich","Successful"),theme::SUCCESS),
+                                        OutputState::Failed(_)=>(l.t("Fehler","Failed"),theme::ERROR),
+                                        OutputState::Invalidated(_, _)=>(l.t("Datei verändert","File changed"),theme::ERROR),
+                                        OutputState::NotRun=>(l.t("Nicht ausgeführt","Not run"),theme::MUTED),
+                                        _=>(l.t("Ausstehend","Pending"),theme::MUTED),
+                                    };
+                                    ui.label(RichText::new(label).small().color(color));
+                                    ui.label(RichText::new(&output.config.name).strong());
+                                    if let Ok(g)=processing::plan_geometry(source.stamp.dimensions.0,source.stamp.dimensions.1,&output.config.settings,output.config.crop){
+                                        ui.label(RichText::new(format!("{} × {} px · {}",g.output.0,g.output.1,output.config.settings.format.label())).small().color(theme::MUTED));
+                                    }
+                                });
+                                match &output.state{
+                                    OutputState::Succeeded(r)=>{
+                                        ui.label(RichText::new(filename(&r.path)).small().color(theme::TEXT)).on_hover_text(display_path(&r.path));
+                                    }
+                                    OutputState::Failed(e)=>{ui.label(RichText::new(self.preview_error(e)).small().color(theme::ERROR));}
+                                    OutputState::Invalidated(r,e)=>{ui.label(RichText::new(format!("{}: {e}",filename(&r.path))).small().color(theme::ERROR)).on_hover_text(display_path(&r.path));}
+                                    _=>{}
+                                }
+                                ui.add_space(5.0);
+                            });
+                        }
+                        let (archive,color)=match &source.archive{
+                            ArchiveState::NotRequested=>(l.t("Original nicht verschoben","Original not moved").into(),theme::MUTED),
+                            ArchiveState::Retained=>(l.t("Original erhalten","Original retained").into(),theme::MUTED),
+                            ArchiveState::Archived(p)=>(format!("{}: {}",l.t("Archiviert","Archived"),filename(p)),theme::SUCCESS),
+                            ArchiveState::Failed(e)=>(format!("{}: {e}",l.t("Archivierungsfehler – Original erhalten","Archive error – original retained")),theme::ERROR),
+                        };
+                        let response=ui.label(RichText::new(archive).small().color(color));
+                        if let ArchiveState::Archived(p)=&source.archive{response.on_hover_text(display_path(p));}
+                        if let Some(error)=&source.retry_error{ui.label(RichText::new(error).color(theme::ERROR));}
+                        ui.add_space(18.0);
+                    });
                 }
             }else{ui.label(l.t("Noch kein Ergebnis verfügbar.","No result available."));}
         });
@@ -1155,10 +1214,35 @@ impl ImageXar {
             });
         });
         if choice!=self.preview_profile{self.select_preview(choice);}
+        // Expose the method in the actual preview, not only in profile settings.
+        if has_output{
+            if let Some(key)=self.current_key(){
+                let mut mode=self.preview_settings().resize;
+                let before=mode;
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(l.t("Anpassung","Resize"));
+                    ui.add_enabled_ui(self.editable(),|ui|{
+                        egui::ComboBox::from_id_salt("preview-resize-method")
+                            .selected_text(resize_label(l,mode)).show_ui(ui,|ui|{
+                                for m in [Resize::Original,Resize::Fit,Resize::Crop,Resize::Manual,Resize::Pad]{
+                                    ui.selectable_value(&mut mode,m,resize_label(l,m));
+                                }
+                            });
+                        if mode!=Resize::Manual&&ui.button(l.t("Ausschnitt wählen","Choose crop")).clicked(){mode=Resize::Manual;}
+                    });
+                    let s=self.preview_settings();
+                    if s.resize!=Resize::Original{ui.label(RichText::new(format!("{} × {} px",s.width,s.height)).small().color(theme::MUTED));}
+                    ui.label(RichText::new(l.t("Nur diese Ausgabe","This output only")).small().color(theme::MUTED));
+                });
+                if mode!=before{
+                    if let Err(e)=self.change_output_resize(&key,mode){self.set_status(self.preview_error(&e.to_string()),true);}
+                }
+            }
+        }
         let settings=self.preview_settings().clone();
         ui.add_space(4.0);
         let space=ctx.screen_rect().height();
-        let height=(space-380.0).clamp(100.0,650.0);
+        let height=(space-420.0).clamp(100.0,650.0);
         let format = if settings.format == Format::Png || settings.lossless && settings.format == Format::WebP {
             settings.format.label().to_owned()
         } else { format!("{}, {} %",settings.format.label(),settings.quality) };
@@ -1199,11 +1283,20 @@ impl ImageXar {
                             match self.job.confirm_crop(&key){Ok(())=>self.findings.clear(),Err(e)=>self.set_status(e.to_string(),true)}
                         }
                     }
-                    if ui.add_enabled(self.editable(),egui::Button::new(l.t("Nur diese Ausgabe anpassen","Customize this output only"))).clicked(){
+                    if ui.add_enabled(self.editable(),egui::Button::new(l.t("Weitere Einstellungen","More settings"))).clicked(){
                         self.open_temporary(self.preview_profile,true);
                     }
                 });
             }
+        }
+        let pending=self.job.active_keys().filter(|key|self.job.output(key).is_some_and(|p|p.config().settings.resize==Resize::Manual&&!p.confirmed())).count();
+        if pending>0{
+            ui.horizontal_wrapped(|ui|{
+                ui.label(RichText::new(format!("{pending} {}",l.t("offene Zuschnitte","pending crops"))).small().color(theme::WARNING));
+                if ui.add_enabled(self.editable(),egui::Button::new(l.t("Zum offenen Zuschnitt","Go to pending crop")).frame(false)).clicked(){
+                    if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
+                }
+            });
         }
         if zoom.is_some() { self.zoom=zoom; }
         ui.add_space(6.0);
@@ -1235,22 +1328,24 @@ impl ImageXar {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 if self.executing{
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.cancel.store(true,Ordering::Relaxed);}
+                }else if self.report.is_some()||self.worker_failed{
+                    if ui.add_enabled(!busy&&!modal,theme::primary(l.t("Neuer Auftrag","New job"))).clicked(){self.new_job();}
                 }else if ui.add_enabled(!busy&&!modal&&!self.locked()&&self.thumb_receiver.is_none()&&total>0&&ready==total,
                     theme::primary(if self.findings.iter().any(|f|f.blocking){l.t("Erneut prüfen","Check again")}else{l.t("Konvertieren","Convert")})).clicked(){self.request_batch(ctx);}
-                if ui.add(egui::Button::new(l.t("Ergebnisse","Results")).frame(false)).clicked(){self.workspace=Workspace::Results;self.zoom=None;}
+                if self.workspace!=Workspace::Results&&ui.add(egui::Button::new(l.t("Ergebnisse","Results")).frame(false)).clicked(){self.workspace=Workspace::Results;self.zoom=None;}
                 if self.report.is_none()&&!self.worker_failed&&!self.executing&&ui.add(egui::Button::new(RichText::new(format!("{ready}/{total}")).color(if total>0&&ready==total&&!self.findings.iter().any(|f|f.blocking){theme::SUCCESS}else{theme::WARNING})).frame(false))
                     .on_hover_text(l.t("Vorbereitete Ausgaben · Auftragsprüfung","Prepared outputs · Job check")).clicked(){
                     self.workspace=Workspace::Check;self.zoom=None;
                 }
                 if busy{ui.spinner();}
                 let width=ui.available_width().max(0.0);
-                if width>25.0{
+                if width>25.0&&self.workspace!=Workspace::Results{
                     ui.add_sized([width,25.0],egui::Label::new(RichText::new(&status)
                         .small().color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
                 }
             });
         });
-        if self.progress.1>0{
+        if self.executing&&self.progress.1>0{
             ui.add(egui::ProgressBar::new(self.progress.0 as f32/self.progress.1 as f32)
                 .text(format!("{} / {}",self.progress.0,self.progress.1)));
         }
@@ -1261,7 +1356,7 @@ impl ImageXar {
 fn folder_button(ui:&mut egui::Ui,path:Option<&Path>,l:Language)->bool{
     let name=path.map(|p|p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned())
         .unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").into());
-    let full=path.map(|p|p.display().to_string()).unwrap_or_else(||name.clone());
+    let full=path.map(|p|display_path(p)).unwrap_or_else(||name.clone());
     let clicked=ui.add_sized([ui.available_width(),32.0],egui::Button::new(format!("{name}  …")).truncate()).on_hover_text(full).clicked();
     if path.is_some_and(|p|!p.is_dir()){
         ui.label(RichText::new(l.t("Ordner nicht verfügbar","Folder unavailable")).small().color(theme::WARNING));
@@ -1438,9 +1533,9 @@ impl eframe::App for ImageXar {
             }
         }
         chrome::show(ctx,"ImageXar",env!("CARGO_PKG_VERSION"),self.language==Language::German);
-        egui::TopBottomPanel::top("seamless-navigation").frame(theme::seamless(12,2)).show(ctx,|ui|self.navigation(ui));
-        egui::TopBottomPanel::bottom("footer").frame(theme::seamless(12,8)).show(ctx,|ui|self.footer(ui,ctx));
-        egui::TopBottomPanel::bottom("image-strip").frame(theme::seamless(12,4)).show(ctx,|ui|self.image_strip(ui));
+        egui::TopBottomPanel::top("seamless-navigation").show_separator_line(false).frame(theme::seamless(12,2)).show(ctx,|ui|self.navigation(ui));
+        egui::TopBottomPanel::bottom("footer").show_separator_line(false).frame(theme::seamless(12,8)).show(ctx,|ui|self.footer(ui,ctx));
+        egui::TopBottomPanel::bottom("image-strip").show_separator_line(false).frame(theme::seamless(12,4)).show(ctx,|ui|self.image_strip(ui));
         egui::CentralPanel::default().frame(theme::seamless(16,8)).show(ctx,|ui|{
             match self.workspace{
                 Workspace::Images=>self.library(ui),
@@ -1484,8 +1579,8 @@ impl eframe::App for ImageXar {
                     })
                 };
                 egui::ScrollArea::vertical().max_height(160.0).show(ui,|ui|{
-                    for d in destinations{ui.label(format!("{}: {}",l.t("Ausgabe","Output"),d.display()));}
-                    if let Some(p)=archive{ui.label(format!("{}: {}",l.t("Originale","Originals"),p.display()));}
+                    for d in destinations{ui.label(format!("{}: {}",l.t("Ausgabe","Output"),display_path(&d)));}
+                    if let Some(p)=archive{ui.label(format!("{}: {}",l.t("Originale","Originals"),display_path(&p)));}
                 });
                 ui.horizontal(|ui|{
                     if ui.add(theme::primary(l.t("Exportieren & verschieben","Export & move"))).clicked(){confirm=true;}
@@ -1554,7 +1649,7 @@ impl eframe::App for ImageXar {
             }
             if modal.should_close(){self.confirm_reset=false;}
         }
-        if self.preview_requested && self.editable() {
+        if self.preview_requested && self.editable() && self.thumb_receiver.is_none() {
             if self.selected.is_none(){
                 self.preview_requested=false;
                 self.preview_due=None;
@@ -1569,7 +1664,7 @@ impl eframe::App for ImageXar {
             && self.conversion_preferences_changed(){
             self.save_preferences();
         }
-        self.start_thumbnail(ctx);
+        if !self.preview_requested||self.preview_due.is_some_and(|due|due>Instant::now()){self.start_thumbnail(ctx);}
         if let (Some(output),Some(preview))=(self.zoom,self.preview.as_ref()) {
             let mut open=true;
             let texture=if output {preview.output.as_ref()}else{Some(&preview.original)};
@@ -1640,4 +1735,29 @@ mod seamless_integration_tests{
         assert_eq!(&app.prefs.profiles[0],&template);
         assert_eq!(app.working_profile(Some(0)),Some(&template));
     }
+    #[test]
+    fn preview_manual_method_only_changes_selected_output(){
+        let mut app=configured();
+        let card=app.profile_ids[&Some(0)];let cover=app.profile_ids[&Some(1)];
+        let key=OutputKey{source:app.files[0].clone(),profile:card};
+        let other=OutputKey{source:app.files[0].clone(),profile:cover};
+        app.job.confirm_crop(&other).unwrap();
+        app.change_output_resize(&key,Resize::Crop).unwrap();
+        assert_eq!(app.prepared_count(),(2,2));
+        app.change_output_resize(&key,Resize::Manual).unwrap();
+        assert_eq!(app.prepared_count(),(1,2));
+        assert_eq!(app.next_unconfirmed_crop(),Some(key.clone()));
+        assert!(app.job.output(&other).unwrap().confirmed());
+        assert_eq!(app.prefs.profiles[0].settings.resize,Resize::Manual);
+        assert_eq!(app.job.profile(card).unwrap().settings.resize,Resize::Manual);
+        app.job.confirm_crop(&key).unwrap();
+        assert_eq!(app.prepared_count(),(2,2));
+    }
+    #[test]
+    fn windows_path_display_preserves_drive_and_unc_names(){
+        assert_eq!(display_path(Path::new(r"\\?\F:\Pictures\cover.webp")),r"F:\Pictures\cover.webp");
+        assert_eq!(display_path(Path::new(r"\\?\UNC\server\share\a.png")),r"\\server\share\a.png");
+        assert_eq!(display_path(Path::new(r"\\?\Volume{abc}\a.png")),r"\\?\Volume{abc}\a.png");
+    }
+
 }

@@ -1,6 +1,6 @@
 //! Filesystem preflight for a prepared job. No image exports or source mutations.
 //! Writability probes create and remove uniquely named empty files in selected destinations.
-use crate::{job::{Job,OutputKey,Readiness,SourceStamp},processing::{self,OutputJob}};
+use crate::{job::{Job,OutputKey,Readiness,SourceStamp},processing::OutputJob};
 use std::{collections::{BTreeMap,BTreeSet},fs,io, path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
 
 #[derive(Debug,Clone,Copy)]

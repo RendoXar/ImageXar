@@ -60,3 +60,9 @@ Status: statische Prüfung und Korrekturen, **keine Freigabe**. Rust/Windows-Too
 - Native Abnahme mit isolierten Testdateien und separatem APPDATA, beide Sprachen, normale/kleine Fenster und DPI. Besonders Originalschutz, Profile, Wiederholung, Aktualisierung und Cleanup.
 - Weitere Grenzen: Speicherplatz pro Ordner statt Volumenaggregation; Prüfdatei kann bei Unterbrechung zurückbleiben; technische Fehler teilweise Englisch; keine transaktionale Absicherung gegen externe Schreib-/Rename-Races oder Stromausfall. Rundung sehr kleiner Ausschnitte bleibt Gegenstand der Bildqualitätsprüfung.
 - Vier zusätzliche Regressionstests erstellt. Die ursprünglichen 26 plus vier sind nicht ausgeführt. Kein bestandenes Kriterium behauptet.
+
+## Erster Windows-Prüfstand und UI-Nacharbeit
+
+- Workflow #15 (49418923416), Commit `99e1355f6b78551d30abd93ff52b3388aca4dd21`: 44 Bibliotheks- und 14 Binärtests bestanden; Windows-Release-Build erfolgreich. Kein Release-Entwurf. Drei Compilerwarnungen (ungenutzter Import und zwei alte Theme-Helfer).
+- Nutzer-Praxistest: drei Ausgaben eines Originals erfolgreich, 0 Fehler, Original nicht verschoben. Screenshot belegt das Ergebnis, nicht die tatsächlichen Maße oder manuelle Zuschnittbestätigung. Nutzer meldet fehlende Ausschnittwahl; gespeicherte Anpassungsmethoden nicht bekannt.
+- Nacharbeit: Anpassungsmethode in Vorschau sichtbar, direkter Wechsel zu manuellem Zuschnitt nur für ausgewählte Ausgabe, Sprung zu offenem Zuschnitt; kein automatisches Umstellen gespeicherter Profile. Ergebnisdarstellung kompakter, sichtbare Dateinamen statt kanonischer Pfade (voller Pfad per Tooltip), keine abgeschlossene Fortschrittsleiste, neuer Auftrag im Footer. Explizite Panel-Trennlinien deaktiviert. Drei Warnungsursachen entfernt. Zwei neue Tests für Methodenwechsel und Pfaddarstellung. Erneute Kompilierung, Tests und native Abnahme ausstehend; Sicherheitspfad unverändert.

@@ -55,3 +55,7 @@ First core increment, not a release. See [approved specification](IMAGEXAR-0.7.0
 ## Phase 07 / Static audit
 
 See [audit findings and open acceptance matrix](IMAGEXAR-0.7.0-AUDIT.md). Four regression tests added; build, tests and native acceptance pending. No version bump or release.
+
+## Phase 07.1 / Native feedback
+
+See [audit](IMAGEXAR-0.7.0-AUDIT.md). Preview exposes per-output resize method and manual crop entry; compact result summary and footer, explicit panel separator removal, presentation-only Windows paths, two regression tests and removal of three compiler warning causes. No release or version change. Rebuild and native acceptance pending.
