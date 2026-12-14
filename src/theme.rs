@@ -1,7 +1,7 @@
 //! Xar Design Master: shared graphite surfaces, cyan accents and window chrome.
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 
-pub const WINDOW: Color32 = Color32::from_rgb(12, 16, 20);
+pub const WINDOW: Color32 = Color32::from_rgb(17, 23, 28);
 pub const PANEL: Color32 = Color32::from_rgb(19, 24, 29);
 pub const FIELD: Color32 = Color32::from_rgb(10, 15, 19);
 pub const BORDER: Color32 = Color32::from_rgb(49, 59, 67);
@@ -87,10 +87,14 @@ pub fn footer() -> egui::Frame {
         .stroke(Stroke::new(1.0_f32, BORDER))
 }
 
+pub fn seamless(x:i8,y:i8)->egui::Frame{
+    egui::Frame::default().fill(WINDOW).inner_margin(egui::Margin::symmetric(x,y))
+}
+
 pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).font(bold(14.0)).color(Color32::from_rgb(4, 22, 30)))
         .fill(CYAN).stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 235, 250)))
-        .min_size(egui::vec2(164.0, 36.0))
+        .min_size(egui::vec2(136.0, 32.0))
 }
 
 pub fn heading(ui: &mut egui::Ui, text: &str) {
