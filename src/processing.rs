@@ -417,7 +417,7 @@ pub(crate) fn file_digest(path:&Path)->Result<[u8;32]> {
 /// All outputs use a single captured original. Retain the source on partial
 /// failure or cancellation; never overwrite existing output or archive files.
 pub fn export_many(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,cancel:impl Fn()->bool)->Result<MultiExport>{
-    export_many_impl(path,jobs,archive,None,cancel,|_|{})
+    export_many_impl(path,jobs,archive,None,&[],cancel,|_|{})
 }
 
 /// Verified output identity retained in memory for result display and later retry.
@@ -432,13 +432,29 @@ pub enum ExportProgress {
 /// bytes while the source read handle is held, before any output is written.
 pub(crate) fn export_many_checked(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,
     expected:[u8;32],cancel:impl Fn()->bool,notify:impl FnMut(ExportProgress))->Result<MultiExport>{
-    export_many_impl(path,jobs,archive,Some(expected),cancel,notify)
+    export_many_impl(path,jobs,archive,Some(expected),&[],cancel,notify)
+}
+/// Recheck retained receipts without following a replacement symlink.
+pub(crate) fn verify_receipt(receipt:&OutputReceipt)->Result<()>{
+    if !fs::symlink_metadata(&receipt.path)?.is_file()||file_digest(&receipt.path)?!=receipt.digest{
+        return Err(format!("Previously verified output changed: {}",receipt.path.display()).into());
+    }
+    Ok(())
+}
+/// The retry writer accepts only a checked original and previously verified outputs.
+/// An empty new-output list is allowed only for a verified archive-only retry.
+pub(crate) fn retry_many_checked(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,
+    expected:[u8;32],prior:&[OutputReceipt],cancel:impl Fn()->bool,
+    notify:impl FnMut(ExportProgress))->Result<MultiExport>{
+    export_many_impl(path,jobs,archive,Some(expected),prior,cancel,notify)
 }
 fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:Option<[u8;32]>,
-    cancel:impl Fn()->bool,mut notify:impl FnMut(ExportProgress))->Result<MultiExport>{
+    prior:&[OutputReceipt],cancel:impl Fn()->bool,mut notify:impl FnMut(ExportProgress))->Result<MultiExport>{
     use sha2::{Digest,Sha256};
     use std::io::Read;
-    if jobs.is_empty(){return Err("No active output profiles.".into());}
+    if jobs.is_empty()&&(prior.is_empty()||archive.is_none()||expected.is_none()){
+        return Err("No active output profiles.".into());
+    }
     let checked=expected.is_some();
     if checked && archive.is_some_and(|a|a.canonicalize().map_or(true,|p|p!=a)){
         return Err("Archive directory changed after preflight.".into());
@@ -469,6 +485,8 @@ fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:
         let actual:[u8;32]=Sha256::digest(&original).into();
         if actual!=expected{return Err("Source changed after preflight. Original retained.".into());}
     }
+    // Validate prior exports before creating any missing outputs.
+    for receipt in prior{verify_receipt(receipt)?;}
     let source=decode(ImageReader::new(std::io::Cursor::new(&original)).with_guessed_format()?)?;
     let mut result=MultiExport{outputs:Vec::new(),original:None,move_error:None,cancelled:false};
     let mut verified:Vec<(PathBuf,[u8;32])>=Vec::new();
@@ -508,6 +526,7 @@ fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:
     if let Some(archive)=archive {
         if !result.cancelled && result.outputs.len()==jobs.len() && result.outputs.iter().all(|r|r.is_ok()){
             let moved=(||->Result<Option<PathBuf>>{
+                for receipt in prior{verify_receipt(receipt)?;}
                 for (dest,hash) in &verified {
                     if file_digest(dest)?!=*hash{return Err("Export changed before archiving. Original retained.".into());}
                 }
@@ -519,6 +538,11 @@ fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:
                 drop(source_file);
                 if fs::read(path)?!=original{return Err("Source changed after copying. Both files retained.".into());}
                 if cancel(){return Ok(None);}
+                // Recheck all output receipts again after the archive copy was written.
+                for receipt in prior{verify_receipt(receipt)?;}
+                for (path,digest) in &verified{
+                    verify_receipt(&OutputReceipt{path:path.clone(),digest:*digest})?;
+                }
                 fs::remove_file(path)?;
                 Ok(Some(dest))
             })();
