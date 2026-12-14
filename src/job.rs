@@ -125,6 +125,19 @@ impl Job {
         }
         Ok(())
     }
+    /// Change one method for the job profile and its outputs, retaining individual
+    /// size, quality, folder and other overrides. Existing manual selections remain.
+    pub fn set_profile_resize(&mut self,id:ProfileId,resize:Resize)->processing::Result<()>{
+        let mut template=self.profiles.get(&id).ok_or("Unknown job profile")?.clone();
+        template.settings.resize=resize;
+        crate::preferences::validate_profile(&template)?;
+        let changes:Vec<_>=self.outputs.iter().filter(|(k,_)|k.profile==id)
+            .map(|(k,p)|{let mut config=p.config.clone();config.settings.resize=resize;(k.clone(),config)}).collect();
+        for (_,config) in &changes{crate::preferences::validate_profile(config)?;}
+        self.profiles.insert(id,template);
+        for (key,config) in changes{self.outputs.get_mut(&key).expect("known planned output").replace_config(config);}
+        Ok(())
+    }
     pub fn set_crop(&mut self,key:&OutputKey,crop:CropSelection)->processing::Result<()>{
         let output=self.outputs.get_mut(key).ok_or("Unknown planned output")?;
         if output.config.settings.resize!=Resize::Manual{return Err("Not a manual crop".into());}
