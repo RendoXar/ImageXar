@@ -106,6 +106,8 @@ impl Job {
         self.outputs.keys().filter(|key|self.active.contains(&key.profile))
     }
     pub fn output(&self,key:&OutputKey)->Option<&PlannedOutput>{self.outputs.get(key)}
+    pub fn source_stamp(&self,path:&Path)->Option<SourceStamp>{self.sources.get(path).copied().flatten()}
+
     /// Changes only the selected planned output, never the saved template.
     pub fn override_output(&mut self,key:&OutputKey,config:OutputProfile)->processing::Result<()>{
         crate::preferences::validate_profile(&config)?;
