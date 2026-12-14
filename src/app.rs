@@ -1,6 +1,11 @@
 use crate::{chrome, theme};
 use imagexar::preferences::{self, Preferences, OutputProfile, PresetChoice, BUILTIN_PRESETS};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle};
+use imagexar::{
+    job::{Job,OutputKey,ProfileId,Readiness,SourceStamp},
+    preflight::{self,ArchiveRequest,CheckedJob,Finding,Scope,Code},
+    execution::{self,ArchiveConsent,ArchiveState,ExecutionReport,OutputState},
+};
 use image::DynamicImage;
 use imagexar::processing::{self, CropSelection, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
 use std::{
@@ -22,7 +27,9 @@ const MAX_FILES: usize = 1000;
 enum Language { German, English }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Workspace { Images, Preview, Export, Profiles, Folders, Results }
+enum Workspace { Images, Preview, Export, Profiles, Folders, Check, Results }
+#[derive(Clone)]
+enum TemporaryEdit { Profile(ProfileId), Output(OutputKey) }
 
 impl Language {
     fn t<'a>(self, de: &'a str, en: &'a str) -> &'a str {
@@ -31,6 +38,7 @@ impl Language {
 }
 
 struct PreviewData {
+    stamp: SourceStamp,
     original: ColorImage,
     output: processing::Result<(ColorImage, (u32,u32), u64)>,
     original_size: (u32, u32),
@@ -47,6 +55,7 @@ struct Preview {
 }
 
 struct ThumbData {
+    stamp: SourceStamp,
     image: ColorImage,
     dimensions: (u32, u32),
     bytes: u64,
@@ -59,9 +68,10 @@ struct Thumb {
 type ThumbReceiver = Receiver<(PathBuf, Option<ThumbData>)>;
 
 enum Event {
-    Preview(processing::Result<PreviewData>),
-    Progress { done: usize, total: usize, name: String, error: bool, moved: Option<PathBuf> },
-    Finished { successful: usize, failed: usize, cancelled: bool },
+    Preview(PathBuf,processing::Result<PreviewData>),
+    Checked(preflight::Report),
+    Execution(execution::Event),
+    Finished(processing::Result<ExecutionReport>),
 }
 
 pub struct ImageXar {
@@ -78,6 +88,15 @@ pub struct ImageXar {
     status: String,
     status_error: bool,
     results: Vec<(String, bool)>,
+    job: Job,
+    profile_ids: HashMap<Option<usize>,ProfileId>,
+    findings: Vec<Finding>,
+    checked: Option<CheckedJob>,
+    report: Option<ExecutionReport>,
+    executing: bool,
+    retry_pending: bool,
+    worker_failed: bool,
+    temporary: Option<TemporaryEdit>,
     thumbs: HashMap<PathBuf, Option<Thumb>>,
     thumb_receiver: Option<ThumbReceiver>,
     thumb_next: Option<PathBuf>,
@@ -96,7 +115,6 @@ pub struct ImageXar {
     profile_error: String,
     preset_dialog: bool,
     confirm_move: bool,
-    crops: HashMap<(PathBuf,Option<usize>),CropSelection>,
     crop_dirty: bool,
     confirm_reset: bool,
     preferences_unsaved: bool,
@@ -108,29 +126,38 @@ pub struct ImageXar {
 
 impl Default for ImageXar {
     fn default() -> Self {
-        let (mut prefs, status) = match Preferences::load() {
+        let (prefs, status) = match Preferences::load() {
             Ok(p) => (p, String::new()),
             Err(e) => (Preferences::default(), format!("Settings could not be loaded: {e}")),
         };
+        Self::from_preferences(prefs,status)
+    }
+}
+
+impl ImageXar {
+    fn from_preferences(mut prefs:Preferences,status:String)->Self{
         let status_error = !status.is_empty();
         prefs.profiles_migrated=true;
         prefs.initialize_export_mode();
         let preview_profile=prefs.export_keys().first().copied().flatten();
-        Self {
+        let mut app=Self {
             language: if prefs.english {Language::English} else {Language::German}, files: Vec::new(), selected: None,
             output: prefs.output.clone(), settings: prefs.settings.clone(), recursive: prefs.recursive,
             preview: None, receiver: None, cancel: Arc::new(AtomicBool::new(false)),
             progress: (0, 0), status, status_error, results: Vec::new(),
+            job:Job::default(),profile_ids:HashMap::new(),findings:Vec::new(),
+            checked:None,report:None,executing:false,retry_pending:false,worker_failed:false,temporary:None,
             thumbs: HashMap::new(), thumb_receiver: None, thumb_next: None,
             preview_requested: false, preview_due: None, zoom: None,
             selected_preset:prefs.selected_preset.clone(),
             move_original:prefs.move_original,
             prefs, draft:OutputProfile::default(), edit_preset: None, editing_quick:false, preview_profile, workspace:Workspace::Images,strip_start:0,manage_profile:None,profile_error:String::new(),
             preset_dialog: false, confirm_move: false,
-            crops: HashMap::new(), crop_dirty: false, confirm_reset: false,
+            crop_dirty: false, confirm_reset: false,
             preferences_unsaved: false,
             system_settings:false,updating:false,updater:Default::default(),
-        }
+        };
+        app.rebuild_job();app
     }
 }
 
@@ -150,7 +177,7 @@ fn preview_image(img: &DynamicImage) -> ColorImage {
 }
 
 fn make_preview(path: &Path, settings: &Settings,crop:CropSelection) -> processing::Result<PreviewData> {
-    let (source, input_bytes) = processing::load(path)?;
+    let (source,input_bytes,digest)=processing::load_identified(path)?;
     let output=(||->processing::Result<_>{
         let transformed=processing::transform_with_crop(&source,settings,crop)?;
         let encoded=processing::encode(&transformed,settings)?;
@@ -158,6 +185,7 @@ fn make_preview(path: &Path, settings: &Settings,crop:CropSelection) -> processi
         Ok((preview_image(&output),(output.width(),output.height()),encoded.len() as u64))
     })();
     Ok(PreviewData {
+        stamp:SourceStamp{dimensions:(source.width(),source.height()),digest},
         original:preview_image(&source),output,
         original_size:(source.width(),source.height()),input_bytes,
     })
@@ -181,6 +209,94 @@ fn folder_images(root: &Path, recursive: bool, limit: usize) -> Vec<PathBuf> {
 
 impl ImageXar {
     fn busy(&self) -> bool { self.receiver.is_some() }
+    fn locked(&self)->bool{self.checked.is_some()||self.report.is_some()||self.worker_failed}
+    fn editable(&self)->bool{!self.busy()&&!self.locked()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings}
+    fn saved_profile(&self,key:Option<usize>)->OutputProfile{
+        if let Some(i)=key{self.prefs.profiles[i].clone()}
+        else{OutputProfile{name:"Quick output".into(),settings:self.settings.clone(),output:None,
+            suffix:self.prefs.quick_suffix.clone(),enabled:!self.prefs.quick_disabled}}
+    }
+    fn rebuild_job(&mut self){
+        self.job=Job::default();self.profile_ids.clear();
+        let keys=std::iter::once(None).chain((0..self.prefs.profiles.len()).map(Some)).collect::<Vec<_>>();
+        for key in keys{
+            let profile=self.saved_profile(key);
+            match self.job.add_profile(&profile){
+                Ok(id)=>{self.profile_ids.insert(key,id);}
+                Err(e)=>self.set_status(e.to_string(),true),
+            }
+        }
+        for path in &self.files{self.job.set_source(path.clone(),None);}
+        self.sync_active();
+    }
+    fn sync_active(&mut self){
+        let ids=self.prefs.export_keys().iter().filter_map(|k|self.profile_ids.get(k).copied()).collect::<Vec<_>>();
+        if let Err(e)=self.job.set_active(&ids){self.set_status(e.to_string(),true);}
+        self.findings.clear();
+    }
+    fn current_key(&self)->Option<OutputKey>{
+        let source=self.selected.and_then(|i|self.files.get(i))?.clone();
+        let profile=*self.profile_ids.get(&self.preview_profile)?;
+        Some(OutputKey{source,profile})
+    }
+    fn profile_key(&self,id:ProfileId)->Option<Option<usize>>{
+        self.profile_ids.iter().find_map(|(key,value)|(*value==id).then_some(*key))
+    }
+    fn working_profile(&self,key:Option<usize>)->Option<&OutputProfile>{
+        self.profile_ids.get(&key).and_then(|id|self.job.profile(*id))
+    }
+    fn prepared_count(&self)->(usize,usize){
+        let mut ready=0;let mut total=0;
+        for key in self.job.active_keys(){
+            total+=1;
+            if matches!(self.job.readiness(key,self.output.as_deref()),Some(Readiness::Ready(_))){ready+=1;}
+        }
+        (ready,total)
+    }
+    fn new_job(&mut self){
+        if self.busy(){return;}
+        self.checked=None;self.report=None;self.findings.clear();self.results.clear();self.worker_failed=false;self.temporary=None;self.preset_dialog=false;
+        self.files.clear();self.thumbs.clear();self.thumb_receiver=None;self.thumb_next=None;
+        self.selected=None;self.preview=None;self.preview_requested=false;self.preview_due=None;
+        self.zoom=None;self.progress=(0,0);self.strip_start=0;self.crop_dirty=false;
+        self.confirm_move=false;self.retry_pending=false;self.workspace=Workspace::Images;
+        self.rebuild_job();self.sync_preview_selection();
+        self.set_status(self.language.t("Neuer Auftrag","New job"),false);
+    }
+    fn readiness_text(&self,r:Readiness)->String{
+        let l=self.language;
+        match r{
+            Readiness::Ready(_)=>l.t("Vorbereitet","Prepared").into(),
+            Readiness::CropRequired=>l.t("Zuschnitt bestätigen","Confirm crop").into(),
+            Readiness::SourceUnavailable=>l.t("Quelle noch nicht geprüft oder nicht lesbar","Source not inspected or unreadable").into(),
+            Readiness::InvalidGeometry(processing::GeometryError::UpscalingRequired)=>l.t("Hochskalierung erforderlich","Upscaling required").into(),
+            Readiness::InvalidGeometry(e)=>self.preview_error(&e.to_string()),
+            Readiness::InvalidProfile=>l.t("Ungültiges Profil","Invalid profile").into(),
+            Readiness::MissingDestination=>l.t("Zielordner fehlt","Missing destination").into(),
+        }
+    }
+    fn jump_to_output(&mut self,key:&OutputKey){
+        if let (Some(i),Some(profile))=(self.files.iter().position(|p|p==&key.source),self.profile_key(key.profile)){
+            self.selected=Some(i);self.strip_start=i;self.preview_profile=profile;
+            self.preview=None;self.workspace=Workspace::Preview;self.queue_preview();
+        }
+    }
+    fn open_temporary(&mut self,key:Option<usize>,individual:bool){
+        let Some(id)=self.profile_ids.get(&key).copied()else{return;};
+        let edit=if individual{
+            let Some(source)=self.selected.and_then(|i|self.files.get(i)).cloned()else{return;};
+            TemporaryEdit::Output(OutputKey{source,profile:id})
+        }else{TemporaryEdit::Profile(id)};
+        let draft=match &edit{
+            TemporaryEdit::Profile(id)=>self.job.profile(*id).cloned(),
+            TemporaryEdit::Output(key)=>self.job.output(key).map(|p|p.config().clone()),
+        };
+        if let Some(draft)=draft{
+            self.draft=draft;self.temporary=Some(edit);self.editing_quick=false;
+            self.edit_preset=None;self.profile_error.clear();self.zoom=None;self.preset_dialog=true;
+        }
+    }
+
 
     fn set_status(&mut self, text: impl Into<String>, error: bool) {
         self.status = text.into();
@@ -193,7 +309,7 @@ impl ImageXar {
             if self.files.len() >= MAX_FILES { break; }
             if !processing::supported(&path) || !fs::symlink_metadata(&path).is_ok_and(|m|m.is_file()) { continue; }
             let path = path.canonicalize().unwrap_or(path);
-            if !self.files.contains(&path) { self.files.push(path); count += 1; }
+            if !self.files.contains(&path) { self.job.set_source(path.clone(),None);self.files.push(path); count += 1; }
         }
         if self.selected.is_none() && !self.files.is_empty() {
             self.selected = Some(0);
@@ -201,6 +317,7 @@ impl ImageXar {
             self.preview_requested = true;
             self.preview_due = None;
         }
+        self.findings.clear();
         let l = self.language;
         self.set_status(format!("{count} {}", l.t("Bilder hinzugefügt", "images added")), false);
     }
@@ -209,7 +326,7 @@ impl ImageXar {
         if let Some(i) = self.selected {
             let removed = self.files.remove(i);
             self.thumbs.remove(&removed);
-            self.crops.retain(|(p,_),_|p!=&removed);self.crop_dirty=false;
+            self.job.remove_source(&removed);self.findings.clear();self.crop_dirty=false;
             self.selected = if self.files.is_empty() { None } else { Some(i.min(self.files.len()-1)) };
             self.preview = None;
             self.preview_requested = self.selected.is_some();
@@ -241,7 +358,7 @@ impl ImageXar {
 
     fn choose_archive(&mut self) -> bool {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.prefs.archive = Some(dir);
+            self.prefs.archive = Some(dir);self.findings.clear();
             self.save_preferences();
             true
         } else { false }
@@ -249,7 +366,7 @@ impl ImageXar {
 
     fn choose_output(&mut self) -> bool {
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.output = Some(dir);
+            self.output = Some(dir);self.findings.clear();
             self.save_preferences();
             true
         } else { false }
@@ -277,10 +394,10 @@ impl ImageXar {
     }
 
     fn start_preview(&mut self, ctx: &egui::Context) {
-        if self.busy() { return; }
+        if self.busy()||self.locked()||self.thumb_receiver.is_some() { return; }
         let Some(path) = self.selected.and_then(|i| self.files.get(i)).cloned() else { return };
         let settings = self.preview_settings().clone();
-        let crop=self.crops.get(&(path.clone(),self.preview_profile)).copied().unwrap_or_default();
+        let crop=self.current_key().and_then(|key|self.job.output(&key)).map(|p|p.crop()).unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         self.receiver = Some(rx);
         self.preview_requested = false;
@@ -291,103 +408,86 @@ impl ImageXar {
         self.set_status(self.language.t("Vorschau wird erstellt …", "Generating preview …"), false);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let _ = tx.send(Event::Preview(make_preview(&path, &settings,crop)));
+            let result=make_preview(&path,&settings,crop);
+            let _=tx.send(Event::Preview(path,result));
             ctx.request_repaint();
         });
     }
 
     fn preview_settings(&self)->&Settings {
-        self.preview_profile.and_then(|i|self.prefs.profiles.get(i)).map(|p|&p.settings).unwrap_or(&self.settings)
+        self.current_key().and_then(|key|self.job.output(&key)).map(|p|&p.config().settings)
+            .or_else(||self.working_profile(self.preview_profile).map(|p|&p.settings)).unwrap_or(&self.settings)
     }
     fn select_preview(&mut self,index:Option<usize>){
         if self.preview_profile!=index{self.preview_profile=index;self.queue_preview();}
     }
     fn profile_name(&self,key:Option<usize>)->String{
-        key.and_then(|i|self.prefs.profiles.get(i)).map(|p|p.name.clone())
+        key.and_then(|i|self.working_profile(Some(i))).map(|p|p.name.clone())
             .unwrap_or_else(||self.language.t("Individuelle Ausgabe","Quick output").into())
     }
     fn sync_preview_selection(&mut self){
+        self.sync_active();
         let keys=self.prefs.export_keys();
         if !keys.contains(&self.preview_profile){self.select_preview(keys.first().copied().flatten());}
         if keys.is_empty(){self.queue_preview();}
     }
     fn active_count(&self)->usize{self.prefs.export_keys().len()}
-    fn active_outputs(&self)->Vec<(Option<usize>,OutputProfile)>{
-        self.prefs.export_keys().into_iter().map(|key|{
-            let profile=if let Some(i)=key{self.prefs.profiles[i].clone()}
-                else{OutputProfile{name:self.profile_name(None),settings:self.settings.clone(),
-                    output:None,suffix:self.prefs.quick_suffix.clone(),enabled:true}};
-            (key,profile)
-        }).collect()
-    }
-    fn request_batch(&mut self, ctx:&egui::Context){
-        if self.busy() || self.files.is_empty() || self.active_count()==0{return;}
-        if self.active_outputs().iter().any(|(_,p)|p.output.is_none()) &&
-            self.output.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_output(){return;}
-        if self.active_outputs().iter().any(|(_,p)|p.output.as_ref().or(self.output.as_ref()).is_none_or(|d|!d.is_dir())){
-            self.set_status(self.language.t("Ein Profil-Zielordner ist nicht verfügbar.","A profile destination is unavailable."),true);return;
+    fn request_batch(&mut self,ctx:&egui::Context){
+        if !self.editable()||self.thumb_receiver.is_some(){return;}
+        let (ready,total)=self.prepared_count();
+        if total==0||ready!=total{
+            self.workspace=Workspace::Check;return;
         }
-        if self.move_original{
-            if self.prefs.archive.as_ref().is_none_or(|p|!p.is_dir()) && !self.choose_archive(){return;}
-            self.zoom=None;self.confirm_move=true;
-        }else{self.start_batch(ctx);}
-    }
-
-    fn start_batch(&mut self, ctx:&egui::Context){
-        if self.busy() || self.files.is_empty() || self.active_count()==0{return;}
-        let active=self.active_outputs();
-        let mut outputs=Vec::new();
-        for (index,p) in active {
-            let Some(dir)=p.output.clone().or_else(||self.output.clone()) else {return;};
-            if !dir.is_dir(){self.set_status(self.language.t("Zielordner nicht verfügbar.","Output folder unavailable."),true);return;}
-            outputs.push((index,p,dir));
-        }
-        let archive=if self.move_original{self.prefs.archive.clone()}else{None};
-        if self.move_original && archive.as_ref().is_none_or(|a|!a.is_dir()){return;}
-        if let Some(a)=&archive{
-            let Ok(a)=a.canonicalize()else{return;};
-            if outputs.iter().any(|(_,_,d)|d.canonicalize().is_ok_and(|d|d==a)) ||
-                self.files.iter().any(|p|p.parent().and_then(|d|d.canonicalize().ok()).is_some_and(|d|d==a)){
-                self.set_status(self.language.t("Originalordner muss von allen Ausgabe- und Quellordnern verschieden sein.","Original folder must differ from every output and source folder."),true);return;
-            }
-        }
-        let paths=self.files.clone();let crops=self.crops.clone();
-        let (tx,rx)=mpsc::channel();self.cancel=Arc::new(AtomicBool::new(false));
-        let cancel=self.cancel.clone();self.receiver=Some(rx);self.results.clear();
-        self.preview_requested=false;self.preview_due=None;
-        self.progress=(0,paths.len());self.workspace=Workspace::Results;
-        self.set_status(self.language.t("Konvertierung läuft …","Converting …"),false);
-        let ctx=ctx.clone();let l=self.language;
+        let job=self.job.clone();let output=self.output.clone();let archive=self.prefs.archive.clone();let move_original=self.move_original;
+        let (tx,rx)=mpsc::channel();self.receiver=Some(rx);self.findings.clear();self.progress=(0,0);
+        self.preview_requested=false;self.preview_due=None;self.zoom=None;
+        self.workspace=Workspace::Check;
+        self.set_status(self.language.t("Auftrag wird geprüft …","Checking job …"),false);
+        let ctx=ctx.clone();
         thread::spawn(move||{
-            let total=paths.len();let(mut successful,mut failed)=(0,0);
-            let mut cancelled=false;
-            for (i,path) in paths.iter().enumerate(){
-                if cancel.load(Ordering::Relaxed){cancelled=true;break;}
-                let jobs:Vec<_>=outputs.iter().map(|(index,p,dir)|processing::OutputJob{
-                    name:p.name.clone(),output:dir.clone(),settings:p.settings.clone(),suffix:p.suffix.clone(),
-                    crop:crops.get(&(path.clone(),*index)).copied().unwrap_or_default()
-                }).collect();
-                let mut moved=None;let mut error=false;
-                let mut lines=Vec::new();
-                match processing::export_many(path,&jobs,archive.as_deref(),||cancel.load(Ordering::Relaxed)){
-                    Ok(out)=>{
-                        for (job,res) in jobs.iter().zip(out.outputs){
-                            match res{Ok(dest)=>lines.push(format!("{}: {}",job.name,dest.display())),
-                                Err(e)=>{error=true;lines.push(format!("{}: {e}",job.name));}}
-                        }
-                        if let Some(e)=out.move_error{error=true;lines.push(e);}
-                        if let Some(dest)=out.original{moved=Some(path.clone());lines.push(format!("{}: {}",l.t("Original","Original"),dest.display()));}
-                        if out.cancelled{cancelled=true;error=true;lines.push(l.t("Abgebrochen; Original ggf. erhalten.","Cancelled; original retained if not yet moved.").into());}
-                        else if error && archive.is_some(){lines.push(l.t("Original bleibt erhalten.","Original retained.").into());}
-                    }
-                    Err(e)=>{error=true;lines.push(e.to_string());}
-                }
-                if error{failed+=1;}else{successful+=1;}
-                if tx.send(Event::Progress{done:i+1,total,name:format!("{} · {}",filename(path),lines.join(" | ")),error,moved}).is_err(){return;}
-                ctx.request_repaint();if cancelled{break;}
-            }
-            let _=tx.send(Event::Finished{successful,failed,cancelled:cancelled||(cancel.load(Ordering::Relaxed)&&successful+failed<total)});
-            ctx.request_repaint();
+            let r=preflight::check(&job,output.as_deref(),if move_original{ArchiveRequest::Enabled(archive.as_deref())}else{ArchiveRequest::Disabled});
+            let _=tx.send(Event::Checked(r));ctx.request_repaint();
+        });
+    }
+    fn continue_checked(&mut self,ctx:&egui::Context){
+        if self.busy(){return;}
+        let Some(checked)=self.checked.as_ref()else{return;};
+        if checked.archive().is_some(){self.confirm_move=true;self.retry_pending=false;}
+        else{self.start_batch(ctx);}
+    }
+    fn start_batch(&mut self,ctx:&egui::Context){
+        if self.busy(){return;}
+        let Some(checked)=self.checked.take()else{return;};
+        let consent=if checked.archive().is_some(){ArchiveConsent::Confirmed}else{ArchiveConsent::NotRequested};
+        let total=checked.outputs().len();
+        self.launch_execution(ctx,total,move|cancel,notify|execution::execute(checked,consent,cancel,notify));
+    }
+    fn request_retry(&mut self,ctx:&egui::Context){
+        if self.busy()||self.worker_failed{return;}
+        let Some(report)=self.report.as_ref().filter(|r|r.can_retry())else{return;};
+        if report.archive_destination.is_some(){self.retry_pending=true;self.confirm_move=true;}
+        else{self.start_retry(ctx);}
+    }
+    fn start_retry(&mut self,ctx:&egui::Context){
+        if self.busy(){return;}
+        let Some(previous)=self.report.as_ref().cloned()else{return;};
+        let consent=if previous.archive_destination.is_some(){ArchiveConsent::Confirmed}else{ArchiveConsent::NotRequested};
+        let total=previous.progress.total;
+        self.launch_execution(ctx,total,move|cancel,notify|execution::retry(&previous,consent,cancel,notify));
+    }
+    fn launch_execution<F>(&mut self,ctx:&egui::Context,total:usize,run:F)
+    where F:FnOnce(Box<dyn Fn()->bool+Send>,Box<dyn FnMut(execution::Event)+Send>)->processing::Result<ExecutionReport>+Send+'static{
+        let (tx,rx)=mpsc::channel();self.receiver=Some(rx);self.cancel=Arc::new(AtomicBool::new(false));
+        let cancel=self.cancel.clone();self.executing=true;self.results.clear();
+        self.progress=(0,total);self.workspace=Workspace::Results;self.zoom=None;
+        self.preview_requested=false;self.preview_due=None;
+        self.set_status(self.language.t("Konvertierung läuft …","Converting …"),false);
+        let ctx=ctx.clone();let events=tx.clone();let repaint=ctx.clone();
+        thread::spawn(move||{
+            let result=run(Box::new(move||cancel.load(Ordering::Relaxed)),Box::new(move|event|{
+                let _=events.send(Event::Execution(event));repaint.request_repaint();
+            }));
+            let _=tx.send(Event::Finished(result));ctx.request_repaint();
         });
     }
 
@@ -395,10 +495,17 @@ impl ImageXar {
         loop {
             let Some(rx) = &self.receiver else { break };
             match rx.try_recv() {
-                Ok(Event::Preview(result)) => {
+                Ok(Event::Preview(path,result)) => {
                     self.receiver = None;
                     match result {
                         Ok(p) => {
+                            let old=self.job.source_stamp(&path);
+                            self.job.set_source(path.clone(),Some(p.stamp));
+                            if old.is_some()&&old!=Some(p.stamp){
+                                self.preview=None;self.thumbs.remove(&path);self.findings.clear();self.queue_preview();
+                                self.set_status(self.language.t("Original verändert – Zuschnitte erneut prüfen.","Original changed – review crops again."),true);
+                                continue;
+                            }
                             let (output,output_size,output_bytes)=match p.output {
                                 Ok((image,dims,bytes))=>{
                                     self.set_status(self.language.t("Vorschau bereit","Preview ready"),false);
@@ -413,30 +520,60 @@ impl ImageXar {
                             });
                             self.crop_dirty=false;
                         }
-                        Err(e) => { self.preview=None; self.crop_dirty=false; let message=self.preview_error(&e.to_string());self.set_status(message,true); }
+                        Err(e) => { self.job.set_source(path,None);self.preview=None; self.crop_dirty=false; let message=self.preview_error(&e.to_string());self.set_status(message,true); }
                     }
                 }
-                Ok(Event::Progress { done, total, name, error, moved }) => {
-                    self.progress = (done, total);
-                    self.results.push((name, error));
-                    if let Some(path)=moved {
-                        self.files.retain(|p|p!=&path);
-                        self.thumbs.remove(&path);self.crops.retain(|(p,_),_|p!=&path);
-                        self.selected=if self.files.is_empty(){None}else{Some(0)};
-                        self.preview=None;self.zoom=None;self.crop_dirty=false;self.preview_requested=false;
+                Ok(Event::Checked(mut r))=>{
+                    self.receiver=None;self.findings=std::mem::take(&mut r.findings);
+                    self.checked=r.into_checked();
+                    if self.checked.is_none(){
+                        self.workspace=Workspace::Check;self.set_status(self.language.t("Auftrag enthält Konflikte","Job has conflicts"),true);
+                    }else if self.findings.is_empty(){self.continue_checked(ctx);}
+                    else{self.workspace=Workspace::Check;self.set_status(self.language.t("Prüfung abgeschlossen – Hinweise beachten","Check complete – review warnings"),false);}
+                }
+                Ok(Event::Execution(event))=>{
+                    match event{
+                        execution::Event::Output{key,state,progress}=>{
+                            self.progress=(progress.processed(),progress.total);
+                            let name=format!("{} · {}",filename(&key.source),self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default());
+                            let line=match state{
+                                OutputState::Succeeded(r)=>Some((format!("{name}: {}",r.path.display()),false)),
+                                OutputState::Failed(e)|OutputState::Invalidated(_,e)=>Some((format!("{name}: {e}"),true)),
+                                OutputState::NotRun=>Some((format!("{name}: {}",self.language.t("Nicht ausgeführt","Not run")),false)),
+                                OutputState::Running=>{self.set_status(name,false);None},
+                                OutputState::Pending=>None,
+                            };
+                            if let Some(line)=line{self.results.push(line);}
+                        }
+                        execution::Event::SourceFinished{progress,..}=>self.progress=(progress.processed(),progress.total),
                     }
                 }
-                Ok(Event::Finished { successful, failed, cancelled }) => {
-                    self.receiver = None;
-                    let l = self.language;
-                    let state = if cancelled { l.t("Abgebrochen", "Cancelled") } else { l.t("Abgeschlossen", "Finished") };
-                    self.set_status(format!("{state}: {successful} {}, {failed} {}",
-                        l.t("Originale vollständig exportiert", "originals fully exported"), l.t("Fehler", "errors")), failed > 0);
-                    if self.selected.is_some() && (self.preview.is_none() || self.crop_dirty) {self.queue_preview();}
+                Ok(Event::Finished(result))=>{
+                    self.receiver=None;self.executing=false;self.workspace=Workspace::Results;
+                    match result{
+                        Ok(report)=>{
+                            let p=report.progress;self.progress=(p.processed(),p.total);
+                            let error=p.failed>0||p.not_run>0||report.sources.iter().any(|s|s.retry_error.is_some()||matches!(s.archive,ArchiveState::Failed(_)));
+                            let l=self.language;
+                            self.set_status(format!("{} · {} {} · {} {} · {} {}",
+                                if report.cancelled{l.t("Abgebrochen","Cancelled")}else{l.t("Abgeschlossen","Finished")},
+                                p.successful,l.t("erfolgreich","successful"),p.failed,l.t("Fehler","failed"),p.not_run,l.t("offen","not run")),error);
+                            for source in &report.sources{
+                                if matches!(source.archive,ArchiveState::Archived(_)){
+                                    self.files.retain(|p|p!=&source.source);self.thumbs.remove(&source.source);self.job.remove_source(&source.source);
+                                }
+                            }
+                            self.selected=if self.files.is_empty(){None}else{Some(0)};
+                            self.preview=None;self.zoom=None;self.preview_requested=false;
+                            self.report=Some(report);
+                        }
+                        Err(e)=>{self.set_status(e.to_string(),true);self.worker_failed=self.report.is_none();}
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.receiver = None;
+                    if self.executing{self.executing=false;self.worker_failed=true;self.workspace=Workspace::Results;}
                     self.set_status(self.language.t("Verarbeitung unerwartet beendet.", "Worker stopped unexpectedly."), true);
                 }
             }
@@ -449,7 +586,13 @@ impl ImageXar {
         match rx.try_recv() {
             Ok((path, data)) => {
                 self.thumb_receiver = None;
-                if self.files.contains(&path) {
+                if self.files.contains(&path)&&!self.locked() {
+                    let stamp=data.as_ref().map(|d|d.stamp);
+                    let old=self.job.source_stamp(&path);
+                    self.job.set_source(path.clone(),stamp);
+                    if old.is_some()&&old!=stamp&&self.selected.and_then(|i|self.files.get(i))==Some(&path){
+                        self.preview=None;self.queue_preview();
+                    }
                     let thumb = data.map(|d| Thumb {
                         texture: ctx.load_texture("file-thumbnail", d.image, egui::TextureOptions::LINEAR),
                         dimensions: d.dimensions, bytes: d.bytes,
@@ -463,17 +606,20 @@ impl ImageXar {
     }
 
     fn start_thumbnail(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.thumb_next.take() else { return };
-        if self.busy() || self.thumb_receiver.is_some() || self.thumbs.contains_key(&path) { return; }
+        if self.busy()||self.locked()||self.thumb_receiver.is_some()||self.confirm_move{return;}
+        // Inspect all imports eventually, not only currently visible thumbnails.
+        let path=self.thumb_next.take().filter(|p|self.files.contains(p)&&!self.thumbs.contains_key(p))
+            .or_else(||self.files.iter().find(|p|!self.thumbs.contains_key(*p)).cloned());
+        let Some(path)=path else{return;};
         let (tx, rx) = mpsc::channel();
         self.thumb_receiver = Some(rx);
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let data = processing::load(&path).ok().map(|(img, bytes)| {
+            let data = processing::load_identified(&path).ok().map(|(img, bytes,digest)| {
                 let dimensions = (img.width(), img.height());
                 let thumb = img.thumbnail(112, 80).to_rgba8();
                 let image = ColorImage::from_rgba_unmultiplied([thumb.width() as usize, thumb.height() as usize], thumb.as_raw());
-                ThumbData { image, dimensions, bytes }
+                ThumbData { stamp:SourceStamp{dimensions,digest},image, dimensions, bytes }
             });
             let _ = tx.send((path, data));
             ctx.request_repaint();
@@ -486,7 +632,7 @@ impl ImageXar {
         ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.add_space(6.0);
-        ui.add_enabled_ui(!self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings, |ui| {
+        ui.add_enabled_ui(self.editable(), |ui| {
             let (r, hit) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 106.0), egui::Sense::click());
             let hovered = hit.hovered() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
             let p = ui.painter();
@@ -514,7 +660,7 @@ impl ImageXar {
                     self.remove_selected();
                 }
                 if ui.add_enabled(!self.files.is_empty(), egui::Button::new(l.t("Leeren", "Clear"))).clicked() {
-                    self.files.clear(); self.strip_start=0; self.thumbs.clear(); self.crops.clear(); self.crop_dirty=false; self.selected = None; self.preview = None;
+                    for path in &self.files{self.job.remove_source(path);}self.files.clear(); self.strip_start=0; self.thumbs.clear(); self.thumb_receiver=None;self.thumb_next=None;self.findings.clear(); self.crop_dirty=false; self.selected = None; self.preview = None;
                     self.preview_requested = false; self.preview_due=None; self.zoom = None;
                 }
             });
@@ -559,12 +705,12 @@ impl ImageXar {
     }
 
     fn open_profile(&mut self,index:Option<usize>,quick:bool){
-        self.editing_quick=quick;self.edit_preset=index;self.profile_error.clear();
+        self.temporary=None;self.editing_quick=quick;self.edit_preset=index;self.profile_error.clear();
         self.draft=if quick{
             OutputProfile{name:self.language.t("Direktausgabe","Quick output").into(),settings:self.settings.clone(),
-                output:self.output.clone(),suffix:self.prefs.quick_suffix.clone(),enabled:!self.prefs.quick_disabled}
+                output:None,suffix:self.prefs.quick_suffix.clone(),enabled:!self.prefs.quick_disabled}
         }else if let Some(i)=index{self.prefs.profiles[i].clone()}
-        else{OutputProfile{settings:self.preview_settings().clone(),..Default::default()}};
+        else{OutputProfile::default()};
         self.zoom=None;self.preset_dialog=true;
     }
     fn navigation(&mut self,ui:&mut egui::Ui){
@@ -629,7 +775,7 @@ impl ImageXar {
                 if selected||hit.hovered()||hit.has_focus(){
                     painter.rect_stroke(r,4,egui::Stroke::new(1.0_f32,if selected{theme::CYAN}else{theme::MUTED}),egui::StrokeKind::Inside);
                 }
-                if hit.clicked()&&!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings{pick=Some(i);}
+                if hit.clicked()&&self.editable(){pick=Some(i);}
             }
             if ui.add_enabled(self.strip_start<last,egui::Button::new("›").min_size(egui::vec2(24.0,42.0)))
                 .on_hover_text(l.t("Weitere Bilder","More images")).clicked(){
@@ -643,15 +789,116 @@ impl ImageXar {
         }
     }
 
-    fn results_workspace(&mut self,ui:&mut egui::Ui){
+    fn check_workspace(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
+        let l=self.language;let (ready,total)=self.prepared_count();
+        theme::heading(ui,l.t("Auftragsprüfung","Job check"));
+        ui.label(format!("{ready}/{total} {}",l.t("Ausgaben vorbereitet","outputs prepared")));
+        if self.busy(){ui.spinner();ui.label(if self.executing{l.t("Auftrag läuft …","Job running …")}else{l.t("Prüfung läuft …","Checking …")});return;}
+        if total==0&&self.checked.is_none(){ui.label(l.t("Bilder importieren und Ausgabeprofile aktivieren.","Import images and activate output profiles."));}
+        if self.checked.is_some(){
+            ui.horizontal(|ui|{
+                if ui.add(theme::primary(l.t("Fortfahren","Continue"))).clicked(){self.continue_checked(ctx);}
+                if ui.button(l.t("Zurück zur Vorbereitung","Back to preparation")).clicked(){self.checked=None;self.findings.clear();}
+            });
+        }
+        let mut jump=None;let mut source_jump=None;let mut folders=false;let mut profile_edit=None;
+        egui::ScrollArea::vertical().id_salt("job-check-scroll").show(ui,|ui|{
+            for finding in &self.findings{
+                let target=match &finding.scope{
+                    Scope::Output(key)=>format!("{} · {}",filename(&key.source),self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default()),
+                    Scope::Source(path)|Scope::Directory(path)=>path.display().to_string(),
+                    Scope::Archive=>l.t("Originalordner","Originals folder").into(),
+                    Scope::Job=>l.t("Auftrag","Job").into(),
+                };
+                let detail=match finding.code{
+                    Code::Preparation(r)=>self.readiness_text(r),
+                    Code::SourceChanged=>l.t("Original verändert – neu prüfen","Original changed – inspect again").into(),
+                    Code::SourceUnreadable=>l.t("Original nicht lesbar","Source unreadable").into(),
+                    Code::MissingDirectory|Code::ArchiveMissing=>l.t("Ordner nicht verfügbar","Folder unavailable").into(),
+                    Code::ArchiveConflict=>l.t("Originalordner kollidiert mit Quelle oder Ausgabe","Archive conflicts with source or output").into(),
+                    Code::NameCollision=>l.t("Namenskonflikt – sichere Nummerierung","Name collision – safe numbering").into(),
+                    Code::SpaceUnknown=>l.t("Freier Speicherplatz unbekannt","Free space unknown").into(),
+                    Code::SpaceEstimateLow=>l.t("Geschätzter Speicherbedarf möglicherweise zu hoch","Estimated storage may exceed available space").into(),
+                    Code::InvalidFilename=>l.t("Ungültiger Dateiname","Invalid filename").into(),
+                    Code::NotWritable=>l.t("Schreibprüfung fehlgeschlagen","Write check failed").into(),
+                    Code::EmptyJob=>l.t("Keine aktiven Ausgaben","No active outputs").into(),
+                };
+                ui.label(RichText::new(format!("{target}: {detail}")).color(if finding.blocking{theme::ERROR}else{theme::WARNING}))
+                    .on_hover_text(&finding.detail);
+                if finding.blocking&&self.checked.is_none()&&ui.small_button(l.t("Problem beheben","Resolve")).clicked(){
+                    match &finding.scope{
+                        Scope::Output(key)=>{
+                            if matches!(finding.code,Code::MissingDirectory|Code::InvalidFilename){
+                                jump=Some(key.clone());profile_edit=self.profile_key(key.profile);
+                            }else{jump=Some(key.clone());}
+                        }
+                        Scope::Source(path)=>source_jump=Some(path.clone()),
+                        Scope::Archive|Scope::Directory(_)=>folders=true,
+                        Scope::Job=>{}
+                    }
+                }
+            }
+            if self.checked.is_none(){
+                for key in self.job.active_keys(){
+                    let Some(r)=self.job.readiness(key,self.output.as_deref())else{continue;};
+                    if matches!(r,Readiness::Ready(_)){continue;}
+                    let name=self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default();
+                    if ui.button(format!("{} · {} · {}",filename(&key.source),name,self.readiness_text(r))).clicked(){
+                        if r==Readiness::MissingDestination{folders=true;}else{jump=Some(key.clone());}
+                    }
+                }
+            }
+        });
+        if self.editable(){
+            if folders{self.workspace=Workspace::Folders;}
+            if let Some(path)=source_jump{
+                if let Some(i)=self.files.iter().position(|p|p==&path){
+                    self.selected=Some(i);self.strip_start=i;self.preview=None;self.workspace=Workspace::Preview;self.queue_preview();
+                }
+            }
+            if let Some(key)=jump{self.jump_to_output(&key);}
+            if let Some(key)=profile_edit{self.open_temporary(key,true);}
+        }
+    }
+
+    fn results_workspace(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
         let l=self.language;
         theme::heading(ui,l.t("Ergebnisse","Results"));
         ui.label(RichText::new(&self.status).color(if self.status_error{theme::ERROR}else{theme::MUTED}));
+        ui.horizontal_wrapped(|ui|{
+            if ui.add_enabled(!self.busy()&&!self.worker_failed&&self.report.as_ref().is_some_and(|r|r.can_retry()),
+                egui::Button::new(l.t("Offene Ausgaben wiederholen","Retry unfinished outputs"))).clicked(){self.request_retry(ctx);}
+            if ui.add_enabled(!self.busy()&&(self.report.is_some()||self.worker_failed),
+                egui::Button::new(l.t("Neuen Auftrag beginnen","Start new job"))).clicked(){self.new_job();}
+        });
         egui::ScrollArea::vertical().id_salt("results-workspace").auto_shrink([false,false]).show(ui,|ui|{
-            if self.results.is_empty(){ui.label(l.t("Noch kein Export ausgeführt.","No export yet."));}
-            for (name,error) in &self.results{
-                ui.label(RichText::new(name).color(if *error{theme::ERROR}else{theme::SUCCESS}));
-            }
+            if self.executing||self.worker_failed{
+                for (name,error) in &self.results{ui.label(RichText::new(name).color(if *error{theme::ERROR}else{theme::TEXT}));}
+            }else if let Some(report)=&self.report{
+                let p=report.progress;
+                ui.label(format!("{} / {} {} · {} {} · {} {}",p.successful,p.total,l.t("erfolgreich","successful"),p.failed,l.t("Fehler","failed"),p.not_run,l.t("offen","not run")));
+                for source in &report.sources{
+                    ui.add_space(8.0);ui.label(RichText::new(filename(&source.source)).strong());
+                    for output in &source.outputs{
+                        let (detail,color)=match &output.state{
+                            OutputState::Succeeded(r)=>(r.path.display().to_string(),theme::SUCCESS),
+                            OutputState::Failed(e)=>(e.clone(),theme::ERROR),
+                            OutputState::Invalidated(r,e)=>(format!("{}: {e}",r.path.display()),theme::ERROR),
+                            OutputState::NotRun=>(l.t("Nicht ausgeführt","Not run").into(),theme::MUTED),
+                            _=>(l.t("Ausstehend","Pending").into(),theme::MUTED),
+                        };
+                        ui.label(RichText::new(format!("{}: {detail}",output.config.name)).color(color));
+                    }
+                    let archive=match &source.archive{
+                        ArchiveState::NotRequested=>l.t("Original nicht verschoben","Original not moved").into(),
+                        ArchiveState::Retained=>l.t("Original erhalten","Original retained").into(),
+                        ArchiveState::Archived(p)=>format!("{}: {}",l.t("Archiviert","Archived"),p.display()),
+                        ArchiveState::Failed(e)=>format!("{}: {e}",l.t("Archivierungsfehler – Original erhalten","Archive error – original retained")),
+                    };
+                    ui.label(RichText::new(archive).color(if matches!(source.archive,ArchiveState::Failed(_)){theme::ERROR}else{theme::MUTED}));
+                    if let Some(error)=&source.retry_error{ui.label(RichText::new(error).color(theme::ERROR));}
+                }
+            }else{ui.label(l.t("Noch kein Ergebnis verfügbar.","No result available."));}
         });
     }
 
@@ -670,11 +917,12 @@ impl ImageXar {
             // The profile list alone scrolls. Leave room for archive and summary.
             let height=220.0;
             let mut changed=false;
+            let labels:Vec<_>=(0..self.prefs.profiles.len()).map(|i|self.profile_name(Some(i))).collect();
             egui::ScrollArea::vertical().id_salt("export-selection").max_height(height).auto_shrink([false,true]).show(ui,|ui|{
                 let mut quick=!self.prefs.quick_disabled;
                 if ui.checkbox(&mut quick,l.t("Individuelle Ausgabe","Quick output")).changed(){self.prefs.quick_disabled=!quick;changed=true;}
-                for p in &mut self.prefs.profiles{
-                    if ui.checkbox(&mut p.enabled,&p.name).changed(){changed=true;}
+                for (p,name) in self.prefs.profiles.iter_mut().zip(&labels){
+                    if ui.checkbox(&mut p.enabled,name).changed(){changed=true;}
                 }
             });
             if changed{self.sync_preview_selection();self.save_preferences();}
@@ -683,15 +931,30 @@ impl ImageXar {
             egui::ComboBox::from_id_salt("single-export-profile").width(ui.available_width())
                 .selected_text(self.profile_name(key)).show_ui(ui,|ui|{
                     ui.selectable_value(&mut key,None,l.t("Individuelle Ausgabe","Quick output"));
-                    for (i,p) in self.prefs.profiles.iter().enumerate(){ui.selectable_value(&mut key,Some(i),&p.name);}
+                    for i in 0..self.prefs.profiles.len(){ui.selectable_value(&mut key,Some(i),self.profile_name(Some(i)));}
                 });
             if key!=self.prefs.single_profile{self.prefs.single_profile=key;self.sync_preview_selection();self.save_preferences();}
-            if key.is_none(){
-                if ui.button(l.t("Ausgabe anpassen","Customize output")).clicked(){self.open_profile(None,true);}
+            if ui.button(l.t("Dieses Profil im Auftrag anpassen","Customize this job profile")).clicked(){self.open_temporary(key,false);}
+        }
+        if multi{
+            let keys=self.prefs.export_keys();
+            let mut selected=self.preview_profile;
+            egui::ComboBox::from_id_salt("job-edit-profile").selected_text(self.profile_name(selected)).show_ui(ui,|ui|{
+                for key in &keys{ui.selectable_value(&mut selected,*key,self.profile_name(*key));}
+            });
+            if selected!=self.preview_profile{self.select_preview(selected);}
+            if ui.add_enabled(keys.contains(&selected),egui::Button::new(l.t("Dieses Profil im Auftrag anpassen","Customize this job profile"))).clicked(){self.open_temporary(selected,false);}
+        }
+        if ui.add_enabled(self.active_count()>0,egui::Button::new(l.t("Gespeicherte Vorlage übernehmen","Apply saved template")))
+            .on_hover_text(l.t("Ersetzt die Arbeitskopien dieses Profils im aktuellen Auftrag.","Replaces the working copies of this profile in the current job.")).clicked(){
+            let key=self.preview_profile;
+            if let Some(id)=self.profile_ids.get(&key).copied(){
+                let template=self.saved_profile(key);
+                match self.job.override_profile(id,template){Ok(())=>{self.findings.clear();self.queue_preview();},Err(e)=>self.set_status(e.to_string(),true)}
             }
         }
         ui.add_space(6.0);
-        if ui.checkbox(&mut self.move_original,l.t("Originale archivieren","Archive originals")).changed(){self.save_preferences();}
+        if ui.checkbox(&mut self.move_original,l.t("Originale archivieren","Archive originals")).changed(){self.findings.clear();self.save_preferences();}
         ui.add_space(6.0);
         ui.label(RichText::new(l.t("Auftragsübersicht","Job summary")).strong());
         ui.horizontal(|ui|{
@@ -711,6 +974,7 @@ impl ImageXar {
     fn profiles_menu(&mut self,ui:&mut egui::Ui){
         let l=self.language;
         theme::heading(ui,l.t("Gespeicherte Profile","Saved profiles"));
+        ui.label(l.t("Änderungen gelten als Vorlage. Im Export kannst du sie bewusst in den aktuellen Auftrag übernehmen.","Changes update the template. Apply it explicitly to the current job in Export."));
         let height=260.0;
         egui::ScrollArea::vertical().id_salt("manage-profile-list").max_height(height).auto_shrink([false,true]).show(ui,|ui|{
             let quick=l.t("Individuelle Ausgabe","Quick output");
@@ -745,11 +1009,11 @@ impl ImageXar {
         let mut save=false;let mut delete=false;let mut close=false;
         let response=egui::Modal::new(egui::Id::new("output-profile")).show(ctx,|ui|{
             ui.set_width((ctx.screen_rect().width()-60.0).min(540.0));
-            theme::heading(ui,if self.editing_quick{l.t("Direktausgabe bearbeiten","Edit quick output")}else{l.t("Ausgabeprofil bearbeiten","Edit output profile")});
+            theme::heading(ui,if self.temporary.is_some(){l.t("Nur diesen Auftrag anpassen","Customize current job only")}else if self.editing_quick{l.t("Direktausgabe bearbeiten","Edit quick output")}else{l.t("Ausgabeprofil bearbeiten","Edit output profile")});
             ui.separator();
             egui::ScrollArea::vertical().id_salt("profile-editor-scroll")
                 .max_height((ctx.screen_rect().height()-190.0).max(160.0)).show(ui,|ui|{
-                if !self.editing_quick{ui.label(l.t("Profilname","Profile name"));ui.text_edit_singleline(&mut self.draft.name);}
+                if !self.editing_quick&&self.temporary.is_none(){ui.label(l.t("Profilname","Profile name"));ui.text_edit_singleline(&mut self.draft.name);}
                 ui.label(RichText::new(l.t("Abmessungen & Anpassung","Dimensions & resize")).strong());
                 egui::ComboBox::from_id_salt("profile-dimensions").width(ui.available_width())
                     .selected_text(l.t("Standardgröße wählen …","Choose standard size …")).show_ui(ui,|ui|{
@@ -787,12 +1051,14 @@ impl ImageXar {
                 if s.format==Format::Jpeg||s.resize==Resize::Pad{
                     ui.horizontal(|ui|{ui.label(l.t("Hintergrund","Background"));ui.color_edit_button_srgb(&mut s.background);});
                 }
+                if !self.editing_quick||self.temporary.is_some(){
                 ui.separator();ui.label(RichText::new(l.t("Zielordner","Output folder")).strong());
                 if !self.editing_quick&&self.draft.output.is_none(){ui.label(RichText::new(l.t("Verwendet den Standard-Zielordner.","Uses the default output folder.")).small().color(theme::MUTED));}
                 if folder_button(ui,self.draft.output.as_deref(),l){
                     if let Some(dir)=rfd::FileDialog::new().pick_folder(){self.draft.output=Some(dir);}
                 }
                 if !self.editing_quick && self.draft.output.is_some() && ui.button(l.t("Standardordner verwenden","Use default folder")).clicked(){self.draft.output=None;}
+                }
                 ui.label(l.t("Dateinamenszusatz (optional, z. B. -cover)","Filename suffix (optional, e.g. -cover)"));
                 ui.text_edit_singleline(&mut self.draft.suffix);
             });
@@ -801,7 +1067,7 @@ impl ImageXar {
             ui.horizontal_wrapped(|ui|{
                 if ui.add(theme::primary(l.t("Speichern","Save"))).clicked(){save=true;}
                 if ui.button(l.t("Abbrechen","Cancel")).clicked(){close=true;}
-                if !self.editing_quick&&self.edit_preset.is_some()&&ui.button(l.t("Profil löschen","Delete profile")).clicked(){delete=true;}
+                if self.temporary.is_none()&&!self.editing_quick&&self.edit_preset.is_some()&&ui.button(l.t("Profil löschen","Delete profile")).clicked(){delete=true;}
             });
         });
         if response.should_close(){close=true;}
@@ -809,32 +1075,55 @@ impl ImageXar {
             self.draft.name=self.draft.name.trim().to_owned();
             let validation=preferences::validate_profile(&self.draft);
             if let Err(e)=validation{self.profile_error=e.to_string();}
-            else if !self.editing_quick&&self.prefs.profiles.iter().enumerate().any(|(i,p)|Some(i)!=self.edit_preset&&p.name.eq_ignore_ascii_case(&self.draft.name)){
+            else if let Some(edit)=self.temporary.clone(){
+                let result=match edit{
+                    TemporaryEdit::Profile(id)=>self.job.override_profile(id,self.draft.clone()),
+                    TemporaryEdit::Output(key)=>self.job.override_output(&key,self.draft.clone()),
+                };
+                match result{
+                    Ok(())=>{self.findings.clear();self.queue_preview();close=true;}
+                    Err(e)=>self.profile_error=e.to_string(),
+                }
+            }else if !self.editing_quick&&self.prefs.profiles.iter().enumerate().any(|(i,p)|Some(i)!=self.edit_preset&&p.name.eq_ignore_ascii_case(&self.draft.name)){
                 self.profile_error=l.t("Profilname bereits vorhanden.","Profile name already exists.").into();
             }else{
+                let mut changed_key=None;
                 if self.editing_quick{
-                    if self.settings!=self.draft.settings{self.crops.retain(|(_,i),_|i.is_some());}
-                    self.settings=self.draft.settings.clone();self.output=self.draft.output.clone();
-                    self.prefs.quick_suffix=self.draft.suffix.clone();self.selected_preset=None;
-                    self.manage_profile=None;
+                    self.settings=self.draft.settings.clone();self.prefs.quick_suffix=self.draft.suffix.clone();self.selected_preset=None;
+                    self.manage_profile=None;changed_key=Some(None);
                 }else if let Some(i)=self.edit_preset{
-                    if self.prefs.profiles[i].settings!=self.draft.settings{self.crops.retain(|(_,key),_|*key!=Some(i));}
-                    self.prefs.profiles[i]=self.draft.clone();self.manage_profile=Some(i);
+                    self.prefs.profiles[i]=self.draft.clone();self.manage_profile=Some(i);changed_key=Some(Some(i));
                 }else{
-                    self.prefs.profiles.push(self.draft.clone());self.manage_profile=Some(self.prefs.profiles.len()-1);
+                    let i=self.prefs.profiles.len();
+                    match self.job.add_profile(&self.draft){
+                        Ok(id)=>{self.profile_ids.insert(Some(i),id);self.prefs.profiles.push(self.draft.clone());self.manage_profile=Some(i);}
+                        Err(e)=>{self.profile_error=e.to_string();return;}
+                    }
+                }
+                if self.files.is_empty(){
+                    if let Some(key)=changed_key{
+                        if let Some(id)=self.profile_ids.get(&key).copied(){
+                            let saved=self.saved_profile(key);
+                            if let Err(e)=self.job.override_profile(id,saved){self.profile_error=e.to_string();return;}
+                        }
+                    }
                 }
                 self.sync_preview_selection();self.save_preferences();self.queue_preview();close=true;
             }
         }
         if delete{
-            if let Some(i)=self.edit_preset.take(){self.prefs.remove_profile(i);self.manage_profile=None;
-                self.crops=std::mem::take(&mut self.crops).into_iter().filter_map(|((path,key),crop)|match key{
-                    Some(k) if k==i=>None,Some(k) if k>i=>Some(((path,Some(k-1)),crop)),_=>Some(((path,key),crop))
+            if let Some(i)=self.edit_preset.take(){
+                if let Some(id)=self.profile_ids.remove(&Some(i)){self.job.remove_profile(id);}
+                self.profile_ids=std::mem::take(&mut self.profile_ids).into_iter().map(|(key,id)|{
+                    (key.map(|k|if k>i{k-1}else{k}),id)
                 }).collect();
-                self.preview_profile=match self.preview_profile{Some(k) if k==i=>None,Some(k) if k>i=>Some(k-1),other=>other};self.sync_preview_selection();self.save_preferences();self.queue_preview();}
+                self.prefs.remove_profile(i);self.manage_profile=None;
+                self.preview_profile=match self.preview_profile{Some(k) if k==i=>None,Some(k) if k>i=>Some(k-1),other=>other};
+                self.sync_preview_selection();self.save_preferences();self.queue_preview();
+            }
             close=true;
         }
-        if close{self.preset_dialog=false;}
+        if close{self.preset_dialog=false;self.temporary=None;}
     }
 
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -842,7 +1131,7 @@ impl ImageXar {
         ui.horizontal(|ui| {
             theme::section(ui, "image", l.t("Vorschau", "Preview"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(self.selected.is_some() && !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings,
+                if ui.add_enabled(self.selected.is_some() && self.editable(),
                     egui::Button::new(if self.preview.is_some() {
                         l.t("Vorschau aktualisieren", "Refresh preview")
                     } else { l.t("Vorschau erstellen", "Generate preview") })).clicked() {
@@ -855,7 +1144,7 @@ impl ImageXar {
         let mut choice=self.preview_profile;
         ui.columns(2,|cols|{
             cols[0].label(RichText::new(l.t("Bildvergleich","Image comparison")).small().color(theme::MUTED));
-            cols[1].add_enabled_ui(!self.busy()&&!self.preset_dialog&&!self.confirm_move&&!self.confirm_reset&&!self.system_settings,|ui|{
+            cols[1].add_enabled_ui(self.editable(),|ui|{
                 if has_output{
                     egui::ComboBox::from_id_salt("preview-profile").width(ui.available_width())
                         .selected_text(self.profile_name(choice)).show_ui(ui,|ui|{
@@ -874,10 +1163,10 @@ impl ImageXar {
         } else { format!("{}, {} %",settings.format.label(),settings.quality) };
         let mut zoom = None;
         let manual=has_output&&settings.resize==Resize::Manual;
-        let selected=self.selected.and_then(|i|self.files.get(i)).cloned();
-        let mut crop=selected.as_ref().and_then(|p|self.crops.get(&(p.clone(),self.preview_profile))).copied().unwrap_or_default();
+        let selected=self.current_key();
+        let mut crop=selected.as_ref().and_then(|key|self.job.output(key)).map(|p|p.crop()).unwrap_or_default();
         let previous=crop;
-        let can_edit=!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings;
+        let can_edit=self.editable();
         ui.columns(2, |cols| {
             let p = self.preview.as_ref();
             if manual {
@@ -894,8 +1183,26 @@ impl ImageXar {
                 output, height, if !has_output{l.t("Ausgabe auswählen","Select an output")}else if self.selected.is_none(){l.t("Bild auswählen","Select an image")}else if self.busy()&&self.progress.1==0 {l.t("Vorschau wird erstellt …","Generating preview …")}else if self.preview_requested {l.t("Vorschau wird aktualisiert …","Updating preview …")}else{l.t("Vorschau aktualisieren","Refresh preview")}) { zoom=Some(true); }
         });
         if manual && crop!=previous {
-            if let Some(path)=selected{self.crops.insert((path,self.preview_profile),crop);}
-            self.queue_preview();
+            if let Some(key)=&selected{if let Err(e)=self.job.set_crop(key,crop){self.set_status(e.to_string(),true);}}
+            self.findings.clear();self.queue_preview();
+        }
+        if let Some(key)=selected{
+            if has_output{
+                let confirmed=self.job.output(&key).is_some_and(|p|p.confirmed());
+                ui.horizontal_wrapped(|ui|{
+                    if manual{
+                        ui.label(RichText::new(if confirmed{l.t("Zuschnitt bestätigt","Crop confirmed")}else{l.t("Zuschnitt offen","Crop pending")})
+                            .color(if confirmed{theme::SUCCESS}else{theme::WARNING}));
+                        if ui.add_enabled(self.editable()&&!self.crop_dirty&&self.preview.as_ref().is_some_and(|p|p.output.is_some()),
+                            egui::Button::new(l.t("Zuschnitt bestätigen","Confirm crop"))).clicked(){
+                            match self.job.confirm_crop(&key){Ok(())=>self.findings.clear(),Err(e)=>self.set_status(e.to_string(),true)}
+                        }
+                    }
+                    if ui.add_enabled(self.editable(),egui::Button::new(l.t("Nur diese Ausgabe anpassen","Customize this output only"))).clicked(){
+                        self.open_temporary(self.preview_profile,true);
+                    }
+                });
+            }
         }
         if zoom.is_some() { self.zoom=zoom; }
         ui.add_space(6.0);
@@ -915,6 +1222,7 @@ impl ImageXar {
 
     fn footer(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
         let l=self.language;let busy=self.busy();
+        let (ready,total)=self.prepared_count();
         let modal=self.confirm_move||self.preset_dialog||self.confirm_reset||self.system_settings;
         let status=if self.status.is_empty(){l.t("Lokale Verarbeitung","Local processing").to_owned()}else{self.status.clone()};
         ui.horizontal(|ui|{
@@ -922,13 +1230,17 @@ impl ImageXar {
             ui.painter().line_segment([mark.left_bottom(),mark.right_top()],egui::Stroke::new(3.0_f32,theme::CYAN));
             ui.label(RichText::new("by RendoXar").font(theme::bold(12.0)).color(theme::TEXT));
             let label=if self.updater.available(){l.t("Update verfügbar","Update available")}else{l.t("Einstellungen","Settings")};
-            if ui.add_enabled(!busy&&!modal,egui::Button::new(label).frame(false)).clicked(){self.zoom=None;self.system_settings=true;}
+            if ui.add_enabled(!busy&&!modal&&!self.locked(),egui::Button::new(label).frame(false)).clicked(){self.zoom=None;self.system_settings=true;}
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if busy&&self.progress.1>0{
+                if self.executing{
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.cancel.store(true,Ordering::Relaxed);}
-                }else if ui.add_enabled(!busy&&!modal&&!self.files.is_empty()&&self.active_count()>0,
+                }else if ui.add_enabled(!busy&&!modal&&!self.locked()&&self.thumb_receiver.is_none()&&total>0&&ready==total,
                     theme::primary(l.t("Konvertieren","Convert"))).clicked(){self.request_batch(ctx);}
                 if ui.add(egui::Button::new(l.t("Ergebnisse","Results")).frame(false)).clicked(){self.workspace=Workspace::Results;self.zoom=None;}
+                if self.report.is_none()&&!self.worker_failed&&!self.executing&&ui.add(egui::Button::new(RichText::new(format!("{ready}/{total}")).color(if total>0&&ready==total{theme::SUCCESS}else{theme::WARNING})).frame(false))
+                    .on_hover_text(l.t("Vorbereitete Ausgaben · Auftragsprüfung","Prepared outputs · Job check")).clicked(){
+                    self.workspace=Workspace::Check;self.zoom=None;
+                }
                 if busy{ui.spinner();}
                 let width=ui.available_width().max(0.0);
                 if width>25.0{
@@ -1030,7 +1342,7 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
         let move_hit=ui.interact(selection,ui.id().with("crop-move"),Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
         let delta=ui.input(|i|i.pointer.delta());
         let mut resizing=false;
-        let minimum=processing::crop_min_scale(source.0,source.1,settings);
+        let minimum=0.01_f32;
         for (index,corner,sx,sy,cursor) in [
             (0,selection.left_top(),-1.0_f32,-1.0_f32,egui::CursorIcon::ResizeNwSe),
             (1,selection.right_bottom(),1.0,1.0,egui::CursorIcon::ResizeNwSe),
@@ -1076,7 +1388,7 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
         ui.horizontal(|ui|{
             ui.spacing_mut().slider_width=(ui.available_width()-100.0).max(40.0);
             ui.spacing_mut().interact_size.y=18.0;
-            let minimum=processing::crop_min_scale(source.0,source.1,settings);
+            let minimum=0.01_f32;
             let mut size=crop.scale.clamp(minimum,1.0);
             if ui.add_enabled(minimum<1.0,egui::Slider::new(&mut size,minimum..=1.0).show_value(false).trailing_fill(true))
                 .on_hover_text(l.t("Ausschnitt vergrößern oder verkleinern","Resize crop area")).changed(){
@@ -1113,7 +1425,7 @@ impl eframe::App for ImageXar {
             self.set_status(self.language.t("Bitte Verarbeitung beenden oder abbrechen, bevor du das Fenster schließt.","Finish or cancel processing before closing the window."),false);
         }
         self.poll_thumbnail(ctx);
-        if !self.busy() && !self.confirm_move && !self.preset_dialog && !self.confirm_reset && !self.system_settings {
+        if self.editable() {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 let mut paths = Vec::new();
@@ -1135,7 +1447,7 @@ impl eframe::App for ImageXar {
                     .show(ui,|ui|self.center(ui,ctx)).inner,
                 Workspace::Export|Workspace::Profiles|Workspace::Folders=>{
                     egui::ScrollArea::vertical().id_salt(("workspace-settings",self.workspace as u8)).auto_shrink([false,false]).show(ui,|ui|{
-                        ui.add_enabled_ui(!self.busy()&&!self.confirm_move&&!self.preset_dialog&&!self.confirm_reset&&!self.system_settings,|ui|{
+                        ui.add_enabled_ui(self.editable(),|ui|{
                             // Keep individual controls comfortable instead of stretching them across an ultrawide display.
                             ui.set_max_width(740.0);
                             match self.workspace{
@@ -1147,7 +1459,8 @@ impl eframe::App for ImageXar {
                         });
                     });
                 }
-                Workspace::Results=>self.results_workspace(ui),
+                Workspace::Check=>self.check_workspace(ui,ctx),
+                Workspace::Results=>self.results_workspace(ui,ctx),
             }
         });
         if self.preset_dialog && !self.busy(){self.preset_window(ctx);}
@@ -1157,17 +1470,30 @@ impl eframe::App for ImageXar {
             let modal=egui::Modal::new(egui::Id::new("confirm-move")).show(ctx,|ui|{
                 ui.set_width((ctx.screen_rect().width()-60.0).min(520.0));theme::heading(ui,l.t("Originale verschieben?","Move originals?"));
                 ui.label(l.t("Erst nach allen erfolgreichen, geprüften Ausgaben wird das jeweilige Original verschoben. Bei Fehler oder Abbruch bleibt es erhalten, sofern es noch nicht verschoben wurde.","Only after all outputs for an original succeed and verify is it moved. On failure or cancellation it is retained if not already moved."));
-                ui.label(format!("{} {}",self.files.len(),l.t("Bilder","images")));
-                ui.label(format!("{} {}",self.active_count(),l.t("Ausgaben pro Original","outputs per original")));
-                egui::ScrollArea::vertical().max_height(160.0).show(ui,|ui|{for (_,p) in self.active_outputs(){if let Some(d)=p.output.as_ref().or(self.output.as_ref()){ui.label(format!("{}: {}",p.name,d.display()));}}});
-                if let Some(p)=&self.prefs.archive {ui.label(format!("{}: {}",l.t("Originale","Originals"),p.display()));}
+                let mut destinations=std::collections::BTreeSet::new();
+                let archive=if self.retry_pending{
+                    self.report.as_ref().and_then(|r|{
+                        for s in &r.sources{for o in &s.outputs{destinations.insert(o.config.output.clone());}}
+                        r.archive_destination.clone()
+                    })
+                }else{
+                    self.checked.as_ref().and_then(|c|{
+                        for (_,_,o) in c.outputs(){destinations.insert(o.output.clone());}
+                        c.archive().map(Path::to_path_buf)
+                    })
+                };
+                egui::ScrollArea::vertical().max_height(160.0).show(ui,|ui|{
+                    for d in destinations{ui.label(format!("{}: {}",l.t("Ausgabe","Output"),d.display()));}
+                    if let Some(p)=archive{ui.label(format!("{}: {}",l.t("Originale","Originals"),p.display()));}
+                });
                 ui.horizontal(|ui|{
                     if ui.add(theme::primary(l.t("Exportieren & verschieben","Export & move"))).clicked(){confirm=true;}
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.confirm_move=false;}
                 });
             });
             if modal.should_close() || confirm {self.confirm_move=false;}
-            if confirm {self.start_batch(ctx);}
+            if confirm{if self.retry_pending{self.start_retry(ctx);}else{self.start_batch(ctx);}self.retry_pending=false;}
+            else if !self.confirm_move{self.checked=None;self.retry_pending=false;}
         }
         if self.system_settings{
             let l=self.language;let en=l==Language::English;
@@ -1214,9 +1540,9 @@ impl eframe::App for ImageXar {
             if reset {
                 match Preferences::remove_local(){
                     Ok(())=>{
-                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.prefs.initialize_export_mode();self.output=None;self.move_original=false;self.preview_profile=None;self.manage_profile=None;self.workspace=Workspace::Images;self.strip_start=0;self.crops.clear();
+                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.prefs.initialize_export_mode();self.output=None;self.move_original=false;self.preview_profile=None;self.manage_profile=None;self.workspace=Workspace::Images;self.strip_start=0;self.thumbs.clear();self.thumb_receiver=None;
                         self.language=Language::German;
-                        self.settings=Settings::default();self.recursive=false;self.selected_preset=None;
+                        self.settings=Settings::default();self.recursive=false;self.selected_preset=None;self.rebuild_job();
                         self.preferences_unsaved=false;
                         self.queue_preview();
                         self.set_status("Lokale Einstellungen entfernt.",false);
@@ -1227,7 +1553,7 @@ impl eframe::App for ImageXar {
             }
             if modal.should_close(){self.confirm_reset=false;}
         }
-        if self.preview_requested && !self.busy() && !self.preset_dialog && !self.confirm_move && !self.confirm_reset && !self.system_settings {
+        if self.preview_requested && self.editable() {
             if self.selected.is_none(){
                 self.preview_requested=false;
                 self.preview_due=None;
@@ -1259,5 +1585,58 @@ impl eframe::App for ImageXar {
         }
         chrome::resize_edges(ctx);
         crate::updater::acknowledge_start();
+    }
+}
+
+#[cfg(test)]
+mod seamless_integration_tests{
+    use super::*;
+    fn configured()->ImageXar{
+        let mut prefs=Preferences::default();
+        prefs.quick_disabled=true;prefs.multi_mode=Some(true);prefs.profiles_migrated=true;
+        for (name,w,h) in [("Card",640,360),("Cover",800,1200)]{
+            prefs.profiles.push(OutputProfile{name:name.into(),enabled:true,
+                settings:Settings{width:w,height:h,resize:Resize::Manual,..Default::default()},..Default::default()});
+        }
+        let mut app=ImageXar::from_preferences(prefs,String::new());
+        app.output=Some(PathBuf::from("output"));
+        let path=PathBuf::from("test.png");
+        app.files.push(path.clone());app.selected=Some(0);
+        app.job.set_source(path,Some(SourceStamp{dimensions:(2400,1800),digest:[7;32]}));
+        app
+    }
+    #[test]
+    fn loaded_profiles_initialize_independent_working_copies(){
+        let mut app=configured();
+        let card=app.profile_ids[&Some(0)];let cover=app.profile_ids[&Some(1)];
+        assert_ne!(card,cover);assert_eq!(app.prepared_count(),(0,2));
+        let key=OutputKey{source:app.files[0].clone(),profile:card};
+        let mut temporary=app.job.output(&key).unwrap().config().clone();temporary.settings.quality=37;
+        app.job.override_output(&key,temporary).unwrap();app.job.confirm_crop(&key).unwrap();
+        assert_eq!(app.prepared_count(),(1,2));assert_eq!(app.prefs.profiles[0].settings.quality,90);
+        app.preview_profile=Some(0);assert_eq!(app.preview_settings().quality,37);
+        app.select_preview(Some(1));assert_eq!(app.preview_settings().quality,90);
+        assert_eq!(app.preview_settings().width,800);
+    }
+    #[test]
+    fn mode_switch_keeps_manual_crop_and_active_sets(){
+        let mut app=configured();let card=app.profile_ids[&Some(0)];
+        let key=OutputKey{source:app.files[0].clone(),profile:card};
+        app.job.confirm_crop(&key).unwrap();
+        app.prefs.multi_mode=Some(false);app.prefs.single_profile=Some(1);app.sync_preview_selection();
+        assert_eq!(app.prepared_count(),(0,1));assert_eq!(app.preview_profile,Some(1));
+        app.prefs.multi_mode=Some(true);app.sync_preview_selection();
+        assert_eq!(app.prepared_count(),(1,2));assert!(app.job.output(&key).unwrap().confirmed());
+    }
+    #[test]
+    fn new_job_discards_session_not_saved_profiles(){
+        let mut app=configured();
+        let template=app.prefs.profiles[0].clone();
+        let mut temporary=template.clone();temporary.settings.quality=30;
+        app.job.override_profile(app.profile_ids[&Some(0)],temporary).unwrap();
+        app.new_job();
+        assert!(app.files.is_empty());assert_eq!(app.prepared_count(),(0,0));
+        assert_eq!(&app.prefs.profiles[0],&template);
+        assert_eq!(app.working_profile(Some(0)),Some(&template));
     }
 }

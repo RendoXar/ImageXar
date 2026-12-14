@@ -218,16 +218,22 @@ pub fn transform_with_crop(source: &DynamicImage, s: &Settings, crop:CropSelecti
 /// Read a bounded snapshot and identify exactly the bytes whose dimensions were decoded.
 /// No persistent cache; callers retain only the dimensions and digest.
 pub fn inspect_source(path:&Path)->Result<((u32,u32),[u8;32])>{
+    let (image,_,digest)=load_identified(path)?;
+    Ok(((image.width(),image.height()),digest))
+}
+/// Return the decoded image and identity of exactly the same captured bytes.
+pub fn load_identified(path:&Path)->Result<(DynamicImage,u64,[u8;32])>{
     use sha2::{Digest,Sha256};
     use std::io::Read;
     let meta=fs::symlink_metadata(path)?;
     if !meta.is_file()||meta.len()>MAX_BYTES{return Err("Source is not a regular file or exceeds the 64 MiB limit.".into());}
     let mut bytes=Vec::new();
     fs::File::open(path)?.take(MAX_BYTES+1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64>MAX_BYTES{return Err("Source exceeds the 64 MiB limit.".into());}
+    let len=bytes.len() as u64;
+    if len>MAX_BYTES{return Err("Source exceeds the 64 MiB limit.".into());}
     let digest=Sha256::digest(&bytes).into();
     let image=decode(ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?)?;
-    Ok(((image.width(),image.height()),digest))
+    Ok((image,len,digest))
 }
 
 pub fn encode(image: &DynamicImage, s: &Settings) -> Result<Vec<u8>> {

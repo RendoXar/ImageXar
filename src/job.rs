@@ -56,7 +56,7 @@ pub enum Readiness {
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Preparation { Empty, Incomplete, Ready }
-#[derive(Debug,Default)]
+#[derive(Debug,Default,Clone)]
 pub struct Job {
     sources:BTreeMap<PathBuf,Option<SourceStamp>>,
     profiles:BTreeMap<ProfileId,OutputProfile>,
@@ -106,6 +106,7 @@ impl Job {
         self.outputs.keys().filter(|key|self.active.contains(&key.profile))
     }
     pub fn output(&self,key:&OutputKey)->Option<&PlannedOutput>{self.outputs.get(key)}
+    pub fn profile(&self,id:ProfileId)->Option<&OutputProfile>{self.profiles.get(&id)}
     pub fn source_stamp(&self,path:&Path)->Option<SourceStamp>{self.sources.get(path).copied().flatten()}
 
     /// Changes only the selected planned output, never the saved template.
