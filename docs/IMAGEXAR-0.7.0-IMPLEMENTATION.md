@@ -51,3 +51,7 @@ First core increment, not a release. See [approved specification](IMAGEXAR-0.7.0
 - This is uncompiled integration code, not a verified release. Native dialog, focus, layout, translations (technical errors may still be English), migration and worker/interaction behavior require audit. No version bump or release. Updater and preferences storage schema unchanged.
 
 - Added three GUI-state unit tests using an in-memory preference fixture (no production settings reads/writes): existing saved profile isolation, mode switching preserving confirmations, and explicit new job retaining saved templates. These are logic-level tests, not native visual tests, and remain unexecuted.
+
+## Phase 07 / Static audit
+
+See [audit findings and open acceptance matrix](IMAGEXAR-0.7.0-AUDIT.md). Four regression tests added; build, tests and native acceptance pending. No version bump or release.

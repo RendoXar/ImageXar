@@ -175,7 +175,10 @@ pub fn plan_geometry(w:u32,h:u32,s:&Settings,crop:CropSelection)
         }
         Resize::Crop=>{
             if !s.upscale&&(w<s.width||h<s.height){return Err(UpscalingRequired);}
-            Ok(plain(target))
+            // Crop the bounded source first, avoiding an enormous intermediate
+            // resize_to_fill canvas for extreme source/target aspect ratios.
+            let bounds=crop_bounds(w,h,s,CropSelection::default()).map_err(|_|InvalidCrop)?;
+            Ok(Geometry{output:target,fitted:target,crop:Some(bounds)})
         }
         Resize::Manual=>{
             if !crop.x.is_finite()||!crop.y.is_finite()||!crop.scale.is_finite()
@@ -198,8 +201,7 @@ pub fn transform_with_crop(source: &DynamicImage, s: &Settings, crop:CropSelecti
     match s.resize {
         Resize::Original=>Ok(source.clone()),
         Resize::Fit=>Ok(fitted()),
-        Resize::Crop=>Ok(source.resize_to_fill(g.output.0,g.output.1,filter)),
-        Resize::Manual=>{
+        Resize::Crop|Resize::Manual=>{
             let (x,y,w,h)=g.crop.ok_or("Missing manual geometry")?;
             Ok(source.crop_imm(x,y,w,h).resize_exact(g.output.0,g.output.1,filter))
         }
@@ -454,6 +456,15 @@ pub(crate) fn retry_many_checked(path:&Path,jobs:&[OutputJob],archive:Option<&Pa
     notify:impl FnMut(ExportProgress))->Result<MultiExport>{
     export_many_impl(path,jobs,archive,Some(expected),prior,cancel,notify)
 }
+/// Bounded byte-for-byte comparison, rejecting replacement symlinks.
+fn matches_original(path:&Path,original:&[u8])->Result<bool>{
+    use std::io::Read;
+    let meta=fs::symlink_metadata(path)?;
+    if !meta.is_file()||meta.len()!=original.len() as u64{return Ok(false);}
+    let mut bytes=Vec::new();
+    fs::File::open(path)?.take(original.len() as u64+1).read_to_end(&mut bytes)?;
+    Ok(bytes.as_slice()==original)
+}
 fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:Option<[u8;32]>,
     prior:&[OutputReceipt],cancel:impl Fn()->bool,mut notify:impl FnMut(ExportProgress))->Result<MultiExport>{
     use sha2::{Digest,Sha256};
@@ -467,17 +478,23 @@ fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:
     }
     let archive=archive.map(Path::canonicalize).transpose()?;
     let source_dir=path.parent().ok_or("Source has no parent directory")?.canonicalize()?;
-    let mut destinations=Vec::with_capacity(jobs.len());
-    for job in jobs {
+    if archive.as_ref().is_some_and(|a|a==&source_dir||!a.is_dir()){
+        return Err("Original destination must differ from source folder.".into());
+    }
+    let resolve=|job:&OutputJob|->Result<PathBuf>{
         validate_suffix(&job.suffix)?;
         let dir=job.output.canonicalize()?;
         if !dir.is_dir(){return Err("Output folder must exist.".into());}
         if checked && dir!=job.output{return Err("Output directory changed after preflight.".into());}
-        if archive.as_ref().is_some_and(|a|a==&dir || a==&source_dir || !a.is_dir()){
-            return Err("Original destination must differ from all output and source folders.".into());
+        if archive.as_ref().is_some_and(|a|a==&dir){
+            return Err("Original destination must differ from output folder.".into());
         }
-        destinations.push(dir);
-    }
+        Ok(dir)
+    };
+    // Preserve legacy early validation; checked execution isolates a missing
+    // output directory to its own output instead of failing its valid siblings.
+    if !checked{for job in jobs{resolve(job)?;}}
+
     let meta=fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len()>MAX_BYTES{return Err("Source is not a regular file or exceeds the 64 MiB limit.".into());}
     let mut options=OpenOptions::new();options.read(true);
@@ -496,11 +513,11 @@ fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:
     let source=decode(ImageReader::new(std::io::Cursor::new(&original)).with_guessed_format()?)?;
     let mut result=MultiExport{outputs:Vec::new(),original:None,move_error:None,cancelled:false};
     let mut verified:Vec<(PathBuf,[u8;32])>=Vec::new();
-    for (index,(job,dir)) in jobs.iter().zip(destinations).enumerate() {
+    for (index,job) in jobs.iter().enumerate() {
         if cancel(){result.cancelled=true;break;}
         notify(ExportProgress::Started(index));
         let output=(||->Result<OutputReceipt>{
-            if checked && dir.canonicalize().map_or(true,|p|p!=dir){return Err("Output directory changed during export.".into());}
+            let dir=resolve(job)?;
             let transformed=transform_with_crop(&source,&job.settings,job.crop)?;
             let bytes=encode(&transformed,&job.settings)?;
             let decoded=image::load_from_memory(&bytes)?;
@@ -536,19 +553,22 @@ fn export_many_impl(path:&Path,jobs:&[OutputJob],archive:Option<&Path>,expected:
                 for (dest,hash) in &verified {
                     if file_digest(dest)?!=*hash{return Err("Export changed before archiving. Original retained.".into());}
                 }
-                if fs::read(path)?!=original{return Err("Source changed during export. Original retained.".into());}
+                if !matches_original(path,&original)?{return Err("Source changed during export. Original retained.".into());}
                 if cancel(){return Ok(None);}
                 if checked && archive.canonicalize().map_or(true,|p|p!=archive){return Err("Archive directory changed during export. Original retained.".into());}
                 let dest=write_unique(path,&archive,path.extension().unwrap_or_default(),&original)?;
-                if fs::read(&dest)?!=original{return Err("Original copy did not verify. Source retained.".into());}
-                drop(source_file);
-                if fs::read(path)?!=original{return Err("Source changed after copying. Both files retained.".into());}
-                if cancel(){return Ok(None);}
-                // Recheck all output receipts again after the archive copy was written.
+                if !matches_original(&dest,&original)?{return Err("Original copy did not verify. Source retained.".into());}
+                // Keep the Windows source handle while rechecking potentially large exports.
                 for receipt in prior{verify_receipt(receipt)?;}
                 for (path,digest) in &verified{
                     verify_receipt(&OutputReceipt{path:path.clone(),digest:*digest})?;
                 }
+                if !matches_original(&dest,&original)?{return Err("Archive copy changed. Original retained.".into());}
+                if cancel(){return Ok(None);}
+                drop(source_file);
+                // No slow export verification after releasing the source handle.
+                if !matches_original(path,&original)?{return Err("Source changed after copying. Both files retained.".into());}
+                if cancel(){return Ok(None);}
                 fs::remove_file(path)?;
                 Ok(Some(dest))
             })();
@@ -725,4 +745,33 @@ mod tests {
         assert_eq!(fs::read(&result).unwrap(), b"export");
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn extreme_automatic_crop_is_bounded_before_resize(){
+        let src=DynamicImage::new_rgba8(12000,1);
+        let s=Settings{width:1,height:12000,resize:Resize::Crop,upscale:true,..Default::default()};
+        let g=plan_geometry(12000,1,&s,CropSelection::default()).unwrap();
+        assert_eq!(g.crop,Some((6000,0,1,1)));
+        let result=transform(&src,&s).unwrap();
+        assert_eq!((result.width(),result.height()),(1,12000));
+    }
+    #[test]
+    fn original_mode_ignores_unused_target_size(){
+        let s=Settings{width:0,height:0,resize:Resize::Original,..Default::default()};
+        let p=crate::preferences::OutputProfile{name:"Original".into(),settings:s.clone(),..Default::default()};
+        crate::preferences::validate_profile(&p).unwrap();
+        assert_eq!(plan_geometry(40,20,&s,CropSelection::default()).unwrap().output,(40,20));
+    }
+    #[test]
+    fn card_cover_wallpaper_geometry_is_independent(){
+        let card=Settings{width:640,height:360,resize:Resize::Manual,..Default::default()};
+        let cover=Settings{width:800,height:1200,resize:Resize::Manual,..Default::default()};
+        let wall=Settings{width:3440,height:1440,resize:Resize::Crop,upscale:true,..Default::default()};
+        for (s,target) in [(&card,(640,360)),(&cover,(800,1200)),(&wall,(3440,1440))]{
+            assert_eq!(plan_geometry(2400,1800,s,CropSelection::default()).unwrap().output,target);
+        }
+        assert!(!card.upscale&&!cover.upscale);
+        let mut denied=wall;denied.upscale=false;
+        assert_eq!(plan_geometry(2400,1800,&denied,CropSelection::default()),Err(GeometryError::UpscalingRequired));
+    }
+
 }

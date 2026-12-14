@@ -60,9 +60,10 @@ fn validate_archive(checked:&CheckedJob)->processing::Result<()>{
     let actual=archive.canonicalize()?;
     if actual!=archive||!actual.is_dir(){return Err("Archive directory changed after preflight".into());}
     for (key,_,output) in checked.outputs(){
-        let parent=key.source.parent().ok_or("Missing source directory")?.canonicalize()?;
-        let target=output.output.canonicalize()?;
-        if same_directory(&actual,&parent)||same_directory(&actual,&target){
+        let parent=key.source.parent().ok_or("Missing source directory")?;
+        let source_conflict=parent.canonicalize().map_or_else(|_|same_directory(&actual,parent),|p|same_directory(&actual,&p));
+        let target_conflict=output.output.canonicalize().map_or_else(|_|same_directory(&actual,&output.output),|p|same_directory(&actual,&p));
+        if source_conflict||target_conflict{
             return Err("Archive conflicts with a source or output directory".into());
         }
     }
@@ -247,9 +248,7 @@ pub fn retry(previous:&ExecutionReport,consent:ArchiveConsent,cancel:impl Fn()->
             // The original checked config is immutable. Recheck current directory
             // identity, geometry and suffix before creating any new output.
             let valid=jobs.iter().try_for_each(|job|->processing::Result<()>{
-                if job.output.canonicalize()?!=job.output||!job.output.is_dir(){
-                    return Err("Retry destination changed or is unavailable".into());
-                }
+                // The writer rechecks each destination independently at use time.
                 processing::validate_suffix(&job.suffix)?;
                 processing::plan_geometry(stamp.dimensions.0,stamp.dimensions.1,&job.settings,job.crop)?;
                 Ok(())
@@ -467,6 +466,20 @@ mod tests{
         assert_eq!(r.progress.successful,2);assert_eq!(r.progress.not_run,0);
         assert_eq!(fs::read_dir(&f.a).unwrap().count(),1);assert_eq!(fs::read_dir(&f.b).unwrap().count(),1);
         assert!(f.source.exists());assert!(!r.can_retry());
+    }
+
+    #[test]
+    fn missing_destination_after_check_does_not_block_valid_sibling(){
+        let f=Fixture::new();let c=f.checked(true);
+        fs::remove_dir(&f.a).unwrap();
+        let r=execute(c,ArchiveConsent::Confirmed,||false,|_|{}).unwrap();
+        assert_eq!(r.progress.successful,1);assert_eq!(r.progress.failed,1);
+        assert!(f.source.exists());assert_eq!(fs::read_dir(&f.b).unwrap().count(),1);
+        assert_eq!(r.sources[0].archive,ArchiveState::Retained);
+        fs::create_dir(&f.a).unwrap();
+        let r=retry(&r,ArchiveConsent::Confirmed,||false,|_|{}).unwrap();
+        assert_eq!(r.progress.successful,2);assert!(!f.source.exists());
+        assert_eq!(fs::read_dir(&f.b).unwrap().count(),1);
     }
 
 }

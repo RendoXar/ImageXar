@@ -794,6 +794,7 @@ impl ImageXar {
         theme::heading(ui,l.t("Auftragsprüfung","Job check"));
         ui.label(format!("{ready}/{total} {}",l.t("Ausgaben vorbereitet","outputs prepared")));
         if self.busy(){ui.spinner();ui.label(if self.executing{l.t("Auftrag läuft …","Job running …")}else{l.t("Prüfung läuft …","Checking …")});return;}
+        if self.findings.iter().any(|f|f.blocking){ui.label(RichText::new(l.t("Dateisystemprüfung fehlgeschlagen – Konflikte beheben und erneut prüfen.","Filesystem check failed – resolve conflicts and check again.")).color(theme::ERROR));}
         if total==0&&self.checked.is_none(){ui.label(l.t("Bilder importieren und Ausgabeprofile aktivieren.","Import images and activate output profiles."));}
         if self.checked.is_some(){
             ui.horizontal(|ui|{
@@ -1235,9 +1236,9 @@ impl ImageXar {
                 if self.executing{
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.cancel.store(true,Ordering::Relaxed);}
                 }else if ui.add_enabled(!busy&&!modal&&!self.locked()&&self.thumb_receiver.is_none()&&total>0&&ready==total,
-                    theme::primary(l.t("Konvertieren","Convert"))).clicked(){self.request_batch(ctx);}
+                    theme::primary(if self.findings.iter().any(|f|f.blocking){l.t("Erneut prüfen","Check again")}else{l.t("Konvertieren","Convert")})).clicked(){self.request_batch(ctx);}
                 if ui.add(egui::Button::new(l.t("Ergebnisse","Results")).frame(false)).clicked(){self.workspace=Workspace::Results;self.zoom=None;}
-                if self.report.is_none()&&!self.worker_failed&&!self.executing&&ui.add(egui::Button::new(RichText::new(format!("{ready}/{total}")).color(if total>0&&ready==total{theme::SUCCESS}else{theme::WARNING})).frame(false))
+                if self.report.is_none()&&!self.worker_failed&&!self.executing&&ui.add(egui::Button::new(RichText::new(format!("{ready}/{total}")).color(if total>0&&ready==total&&!self.findings.iter().any(|f|f.blocking){theme::SUCCESS}else{theme::WARNING})).frame(false))
                     .on_hover_text(l.t("Vorbereitete Ausgaben · Auftragsprüfung","Prepared outputs · Job check")).clicked(){
                     self.workspace=Workspace::Check;self.zoom=None;
                 }

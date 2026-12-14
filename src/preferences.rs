@@ -50,7 +50,7 @@ pub fn validate_profile(p:&OutputProfile)->Result<()> {
     if p.name.trim().is_empty() || p.name.chars().count()>80 {
         return Err("Profile name must contain 1–80 characters.".into());
     }
-    processing::dimensions_ok(p.settings.width,p.settings.height)?;
+    if p.settings.resize!=processing::Resize::Original{processing::dimensions_ok(p.settings.width,p.settings.height)?;}
     if !(1..=100).contains(&p.settings.quality){return Err("Quality must be 1–100.".into());}
     processing::validate_suffix(&p.suffix)
 }

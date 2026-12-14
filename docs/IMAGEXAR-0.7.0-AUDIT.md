@@ -1,0 +1,62 @@
+# ImageXar 0.7.0 / Phase 07 – Quellcodeaudit
+
+Datum: 15.12.2026. Geprüfte Ausgangsbasis: `33251990541be899d4d07f957efa01553ab676d1`.
+Referenz: [Spezifikation und Abnahmematrix](IMAGEXAR-0.7.0-SPEC.md).
+
+Status: statische Prüfung und Korrekturen, **keine Freigabe**. Rust/Windows-Toolchain in der ausführenden Umgebung nicht vorhanden. Keine Tests ausgeführt; keine native UI gesehen. Die 35 Kriterien bleiben bis zum passenden Lauf bzw. zur praktischen Abnahme offen.
+
+## Befunde und Korrekturen
+
+1. Hoch: Automatischer Zuschnitt mit extremem Seitenverhältnis konnte durch resize_to_fill eine unverhältnismäßig große Zwischenfläche erzeugen. Jetzt zuerst begrenzten Quellausschnitt berechnen, dann auf Zielgröße skalieren. Rundung auf ganze Quellpixel bleibt bei extremen Verhältnissen sichtbar möglich; native Vorschau und Bildqualität überprüfen.
+2. Hoch: Beim Archivieren wurden nach Freigabe des Windows-Quellhandles noch alle Ausgabeprüfsummen neu gelesen. Dadurch war das Zeitfenster für externe Quelländerungen unnötig groß. Jetzt Ausgabeprüfungen und erneute Archivkopieprüfung unter dem Quellhandle, begrenzter bytegenauer Quellvergleich nach Freigabe und erneute Abbruchprüfung unmittelbar vor Entfernung. Keine atomare Garantie gegen externe Ersetzung nach letzter Prüfung.
+3. Mittel: Ein nach Vorabprüfung fehlender Zielordner konnte sämtliche Ausgaben einer Quelle oder den ganzen Archivierungsauftrag blockieren. Zielprüfung in geprüfter Ausführung jetzt einzeln; globale Archivkonflikte bleiben blockierend. Gültige Geschwisterausgaben können erhalten bleiben.
+4. Mittel: Originalgröße wurde durch ungenutzte Zielmaße in Profilvalidierung blockiert. Prüfung dieser Maße nur bei aktiver Größenanpassung.
+5. Mittel: Nach blockierendem Dateisystembefund sah die Hauptaktion weiterhin wie normaler Export aus. Jetzt erneute Prüfung benennen und Status nicht grün darstellen. Die tatsächliche Schreibfreigabe bleibt ausschließlich beim erfolgreichen Preflight.
+
+## Matrix (statisch, nicht bestanden)
+
+| ID | Quellcode-/Testindiz oder verbleibender Prüfbedarf |
+|---|---|
+| F01 | Job-Kombinationen und Ausführung vorhanden; kombinierter 2×3-Dateitest noch offen |
+| F02 | Einzelner Originalsnapshot, profilbezogene Transformation; Reihenfolge-/Pixelvergleich offen |
+| F03 | preferences- und app-Tests für getrennte Modi |
+| F04 | job- und app-Tests für temporäre Overrides |
+| F05 | stabile IDs, Löschpfad und Standardvorlage; UI-Test offen |
+| F06 | remove_source und set_source; native Navigation/Listenprüfung offen |
+| F07 | neuer Geometrietest mit 640×360, 800×1200 und 3440×1440 |
+| F08 | Geometrie-/Transformtests, zusätzlicher Extremfall; visuelle Rundungsqualität offen |
+| F09 | job-Test für zu kleinen manuellen Ausschnitt |
+| F10 | job-Test für vier Bestätigungen |
+| F11 | job-Tests für Quell-/Ratioänderung, UI-Änderungspfad |
+| F12 | job-Tests für Qualität und gleiches Verhältnis; Format/Ziel zusätzlich praktisch prüfen |
+| F13 | automatische Geometrie und Preflight-Fixture; native Kurzablaufprüfung offen |
+| F14 | Auswahl während Vorschau gesperrt; schneller Wechsel und veraltete Texturen praktisch prüfen |
+| F15 | Preflight-Tests für Quelle, Ordner, Geometrie; defekte/überlange Quellen praktisch ergänzen |
+| F16 | Prüfansicht und Sprunglogik vorhanden; native Prüfung offen |
+| F17 | create_new, Konfliktwarnung und Zieltests; Windows-Pfade prüfen |
+| F18 | Archivkonflikt-/Zustimmungs-Tests; native Abfrage offen |
+| F19 | editable/locked und Worker; native Mutation/Abbruch prüfen |
+| F20 | Execution-Events und Ergebniszähler; native Darstellung prüfen |
+| F21 | Runtime-Fehler und neuer Test für fehlenden Zielordner nach Prüfung |
+| F22 | geprüfte Ausgaben, bytegenaue Archivkopie; Tests vorhanden |
+| F23 | kooperativer Abbruch und Tests; letzte Abbruchprüfung ergänzt |
+| F24 | veränderte Quelle/Ausgabe und Archivfehler in Tests; externe Race-Grenze bleibt |
+| F25 | Retry-Fixture ohne Duplikate |
+| F26 | Invalidated- und SourceChanged-Tests; keine automatische Neuerzeugung |
+| F27 | Retry- und Archive-only-Tests; erneute Archivkopieprüfung |
+| F28 | vorhandene Migrationstests und drei App-Zustandstests; reale 0.6.1-Einstellungen isoliert prüfen |
+| F29 | Updater und Speicherformat unverändert in Integration; Regressionstest und Clean-Storage-Prüfung offen |
+| U01 | 760×560 ist vorläufig; Deutsch/Englisch und DPI noch nicht geprüft |
+| U02 | Scrollbereiche und Thumbnail-Paging vorhanden; lange Namen/große Listen prüfen |
+| U03 | Quellcode ohne SidePanel, einheitliche Fläche; Sichtprüfung offen |
+| U04 | Modals, Fokus und kleine Fenster praktisch prüfen |
+| U05 | Tastatur, Fenstersteuerung, Konfliktsprünge praktisch prüfen |
+| U06 | Echter Arbeitsablauf Karte/Filmcover/Wallpaper mit getrennten Ausschnitten ausstehend |
+
+## Weiteres Release-Gate
+
+- Windows-Workflow manuell mit draft_release=false ausführen. Kein Versionswechsel und kein Release-Entwurf. Bestehenden Workflow verwenden, keine zusätzliche Routine.
+- cargo test --locked und cargo build --locked --release müssen erfolgreich sein; Logs mit exakter Commit-ID prüfen. Binärdatei aus dem Workflow-Artefakt separat testen, nicht als Update installieren.
+- Native Abnahme mit isolierten Testdateien und separatem APPDATA, beide Sprachen, normale/kleine Fenster und DPI. Besonders Originalschutz, Profile, Wiederholung, Aktualisierung und Cleanup.
+- Weitere Grenzen: Speicherplatz pro Ordner statt Volumenaggregation; Prüfdatei kann bei Unterbrechung zurückbleiben; technische Fehler teilweise Englisch; keine transaktionale Absicherung gegen externe Schreib-/Rename-Races oder Stromausfall. Rundung sehr kleiner Ausschnitte bleibt Gegenstand der Bildqualitätsprüfung.
+- Vier zusätzliche Regressionstests erstellt. Die ursprünglichen 26 plus vier sind nicht ausgeführt. Kein bestandenes Kriterium behauptet.
