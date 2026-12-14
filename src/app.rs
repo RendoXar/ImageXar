@@ -26,7 +26,7 @@ const MAX_FILES: usize = 1000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Language { German, English }
 
-#[derive(Clone,Copy,PartialEq,Eq)]
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum Workspace { Images, Preview, Export, Profiles, Folders, Check, Results }
 #[derive(Clone)]
 enum TemporaryEdit { Profile(ProfileId), Output(OutputKey) }
@@ -1046,7 +1046,7 @@ impl ImageXar {
                     if pending>0{
                         ui.label(RichText::new(format!("{pending} {}",l.t("Zuschnitte offen","crops pending"))).color(theme::WARNING));
                         if ui.small_button(l.t("Ausschnitt setzen","Set crop")).clicked(){
-                            jump=outputs.iter().find(|(_,p)|p.config().settings.resize==Resize::Manual&&!p.confirmed()).map(|(k,_)|(*k).clone());
+                            jump=outputs.iter().find(|(_,p)|p.config().settings.resize==Resize::Manual&&!p.confirmed()).map(|(k,_)|(**k).clone());
                         }
                     }else if manual>0{
                         ui.label(RichText::new(l.t("Zuschnitte bestätigt","Crops confirmed")).small().color(theme::SUCCESS));
