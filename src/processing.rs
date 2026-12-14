@@ -119,7 +119,8 @@ pub fn crop_bounds(w:u32,h:u32,s:&Settings,crop:CropSelection)->Result<(u32,u32,
     let ratio=f64::from(s.width)/f64::from(s.height);
     let max_w=f64::from(w).min(f64::from(h)*ratio);
     let max_h=max_w/ratio;
-    let min_scale=f64::from(crop_min_scale(w,h,s));
+    // Preserve the requested crop; validation must not silently enlarge it.
+    let min_scale=0.01_f64;
     let fraction=if crop.scale.is_finite(){f64::from(crop.scale).clamp(min_scale,1.0)}else{1.0};
     let cw=(max_w*fraction).round().clamp(1.0,f64::from(w)) as u32;
     let ch=(max_h*fraction).round().clamp(1.0,f64::from(h)) as u32;
@@ -133,43 +134,100 @@ pub fn transform(source: &DynamicImage, s: &Settings) -> Result<DynamicImage> {
     transform_with_crop(source,s,CropSelection::default())
 }
 
-pub fn transform_with_crop(source: &DynamicImage, s: &Settings, crop:CropSelection) -> Result<DynamicImage> {
-    dimensions_ok(source.width(), source.height())?;
-    if !(1..=100).contains(&s.quality) { return Err("Quality must be 1–100.".into()); }
-    if s.resize != Resize::Original { dimensions_ok(s.width, s.height)?; }
-    let filter = FilterType::Lanczos3;
-    let (w, h) = (source.width(), source.height());
+/// Geometry shared by preparation, preview and actual transformation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    pub output: (u32,u32),
+    pub fitted: (u32,u32),
+    pub crop: Option<(u32,u32,u32,u32)>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeometryError { InvalidDimensions, InvalidQuality, UpscalingRequired, InvalidCrop }
+impl std::fmt::Display for GeometryError {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidDimensions=>"Image dimensions exceed the supported limits (12,000 px / 80 MP).",
+            Self::InvalidQuality=>"Quality must be 1–100.",
+            Self::UpscalingRequired=>"Exact output requires upscaling. Enlarge the crop, reduce target dimensions or allow upscaling.",
+            Self::InvalidCrop=>"Invalid manual crop.",
+        })
+    }
+}
+impl Error for GeometryError {}
+
+pub fn plan_geometry(w:u32,h:u32,s:&Settings,crop:CropSelection)
+    ->std::result::Result<Geometry,GeometryError>
+{
+    use GeometryError::*;
+    dimensions_ok(w,h).map_err(|_|InvalidDimensions)?;
+    if !(1..=100).contains(&s.quality){return Err(InvalidQuality);}
+    if s.resize!=Resize::Original{dimensions_ok(s.width,s.height).map_err(|_|InvalidDimensions)?;}
+    let target=(s.width,s.height);
+    let plain=|size|Geometry{output:size,fitted:size,crop:None};
     match s.resize {
-        Resize::Original => Ok(source.clone()),
-        Resize::Fit => {
-            if !s.upscale && w <= s.width && h <= s.height { Ok(source.clone()) }
-            else { Ok(source.resize(s.width, s.height, filter)) }
+        Resize::Original=>Ok(plain((w,h))),
+        Resize::Fit|Resize::Pad=>{
+            let mut factor=(f64::from(s.width)/f64::from(w)).min(f64::from(s.height)/f64::from(h));
+            if !s.upscale{factor=factor.min(1.0);}
+            let fitted=((f64::from(w)*factor).round().clamp(1.0,f64::from(s.width)) as u32,
+                        (f64::from(h)*factor).round().clamp(1.0,f64::from(s.height)) as u32);
+            Ok(Geometry{output:if s.resize==Resize::Pad{target}else{fitted},fitted,crop:None})
         }
-        Resize::Crop => {
-            if !s.upscale && (w < s.width || h < s.height) {
-                return Err("Exact crop would require upscaling. Choose Fit, Pad or allow upscaling.".into());
-            }
-            Ok(source.resize_to_fill(s.width, s.height, filter))
+        Resize::Crop=>{
+            if !s.upscale&&(w<s.width||h<s.height){return Err(UpscalingRequired);}
+            Ok(plain(target))
         }
-        Resize::Manual => {
-            let (x,y,cw,ch)=crop_bounds(w,h,s,crop)?;
-            if !s.upscale && (cw<s.width || ch<s.height) {
-                return Err("Manual crop would require upscaling. Reduce target dimensions or allow upscaling.".into());
-            }
-            Ok(source.crop_imm(x,y,cw,ch).resize_exact(s.width,s.height,filter))
+        Resize::Manual=>{
+            if !crop.x.is_finite()||!crop.y.is_finite()||!crop.scale.is_finite()
+                || !(0.0..=1.0).contains(&crop.x)||!(0.0..=1.0).contains(&crop.y)
+                || !(0.01..=1.0).contains(&crop.scale){return Err(InvalidCrop);}
+            let bounds=crop_bounds(w,h,s,crop).map_err(|_|InvalidCrop)?;
+            if !s.upscale&&(bounds.2<s.width||bounds.3<s.height){return Err(UpscalingRequired);}
+            Ok(Geometry{output:target,fitted:target,crop:Some(bounds)})
         }
-        Resize::Pad => {
-            let fitted = if !s.upscale && w <= s.width && h <= s.height {
-                source.clone()
-            } else { source.resize(s.width, s.height, filter) };
-            let [r, g, b] = s.background;
-            let mut canvas = RgbaImage::from_pixel(s.width, s.height, Rgba([r, g, b, 255]));
-            let x = i64::from((s.width - fitted.width()) / 2);
-            let y = i64::from((s.height - fitted.height()) / 2);
-            imageops::overlay(&mut canvas, &fitted.to_rgba8(), x, y);
+    }
+}
+
+pub fn transform_with_crop(source: &DynamicImage, s: &Settings, crop:CropSelection) -> Result<DynamicImage> {
+    let g=plan_geometry(source.width(),source.height(),s,crop)?;
+    let filter=FilterType::Lanczos3;
+    let fitted=|| {
+        if g.fitted==(source.width(),source.height()){source.clone()}
+        else{source.resize_exact(g.fitted.0,g.fitted.1,filter)}
+    };
+    match s.resize {
+        Resize::Original=>Ok(source.clone()),
+        Resize::Fit=>Ok(fitted()),
+        Resize::Crop=>Ok(source.resize_to_fill(g.output.0,g.output.1,filter)),
+        Resize::Manual=>{
+            let (x,y,w,h)=g.crop.ok_or("Missing manual geometry")?;
+            Ok(source.crop_imm(x,y,w,h).resize_exact(g.output.0,g.output.1,filter))
+        }
+        Resize::Pad=>{
+            let image=fitted();
+            let [r,gc,b]=s.background;
+            let mut canvas=RgbaImage::from_pixel(g.output.0,g.output.1,Rgba([r,gc,b,255]));
+            let x=i64::from((g.output.0-g.fitted.0)/2);
+            let y=i64::from((g.output.1-g.fitted.1)/2);
+            imageops::overlay(&mut canvas,&image.to_rgba8(),x,y);
             Ok(DynamicImage::ImageRgba8(canvas))
         }
     }
+}
+
+/// Read a bounded snapshot and identify exactly the bytes whose dimensions were decoded.
+/// No persistent cache; callers retain only the dimensions and digest.
+pub fn inspect_source(path:&Path)->Result<((u32,u32),[u8;32])>{
+    use sha2::{Digest,Sha256};
+    use std::io::Read;
+    let meta=fs::symlink_metadata(path)?;
+    if !meta.is_file()||meta.len()>MAX_BYTES{return Err("Source is not a regular file or exceeds the 64 MiB limit.".into());}
+    let mut bytes=Vec::new();
+    fs::File::open(path)?.take(MAX_BYTES+1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64>MAX_BYTES{return Err("Source exceeds the 64 MiB limit.".into());}
+    let digest=Sha256::digest(&bytes).into();
+    let image=decode(ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?)?;
+    Ok(((image.width(),image.height()),digest))
 }
 
 pub fn encode(image: &DynamicImage, s: &Settings) -> Result<Vec<u8>> {
