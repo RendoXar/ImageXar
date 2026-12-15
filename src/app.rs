@@ -758,6 +758,27 @@ impl ImageXar {
         else{OutputProfile::default()};
         self.zoom=None;self.preset_dialog=true;
     }
+    fn configuration_workspace(&mut self,ui:&mut egui::Ui){
+        egui::ScrollArea::vertical().id_salt(("workspace-settings",self.workspace as u8)).auto_shrink([false,false]).show(ui,|ui|{
+            let width=ui.available_width().min(1080.0);
+            let inset=((ui.available_width()-width)/2.0).max(0.0);
+            ui.horizontal_top(|ui|{
+                if inset>0.0{ui.add_space(inset);}
+                ui.allocate_ui_with_layout(egui::vec2(width,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
+                    ui.set_min_width(width);ui.set_max_width(width);
+                    ui.add_enabled_ui(self.editable(),|ui|{
+                        match self.workspace{
+                            Workspace::Export=>self.export_menu(ui),
+                            Workspace::Profiles=>self.profiles_menu(ui),
+                            Workspace::Folders=>self.folders_menu(ui),
+                            _=>{}
+                        }
+                    });
+                });
+            });
+        });
+    }
+
     fn navigation(&mut self,ui:&mut egui::Ui){
         let l=self.language;
         let current=self.management_return.unwrap_or(self.workspace);
@@ -774,8 +795,7 @@ impl ImageXar {
                 ui.label(RichText::new(format!("{}  {label}",if skipped{"–".into()}else if complete{"✓".into()}else{format!("{:02}",i+1)})).size(14.0).color(color).strong());
                 if i<4{ui.label(RichText::new("›").color(theme::BORDER));}
             }
-        });
-        ui.horizontal_wrapped(|ui|{
+            ui.add_space(16.0);
             ui.label(RichText::new(l.t("Verwaltung","Manage")).small().color(theme::MUTED));
             for (page,label) in [(Workspace::Profiles,l.t("Profile","Profiles")),(Workspace::Folders,l.t("Speicherorte","Locations"))]{
                 if ui.add_enabled(self.editable(),egui::Button::new(label).frame(false).selected(self.workspace==page)).clicked(){
@@ -800,7 +820,34 @@ impl ImageXar {
         self.zoom=None;
     }
     fn has_manual_outputs(&self)->bool{
+        if let Some(report)=&self.report{
+            return report.sources.iter().any(|s|s.outputs.iter().any(|o|o.config.settings.resize==Resize::Manual));
+        }
         self.job.active_keys().any(|key|self.job.output(key).is_some_and(|p|p.config().settings.resize==Resize::Manual))
+    }
+    fn current_pending_crop(&self)->Option<OutputKey>{
+        if !self.prefs.export_keys().contains(&self.preview_profile){return None;}
+        self.current_key().filter(|key|self.job.output(key).is_some_and(|p|
+            p.config().settings.resize==Resize::Manual&&!p.confirmed()))
+    }
+    fn can_confirm_current_crop(&self)->bool{
+        self.current_pending_crop().is_some()&&self.editable()&&!self.crop_dirty
+            &&!self.preview_requested&&self.preview.as_ref().is_some_and(|p|p.output.is_some())
+    }
+    fn confirm_current_crop(&mut self){
+        if !self.can_confirm_current_crop(){return;}
+        let Some(key)=self.current_pending_crop()else{return;};
+        let l=self.language;
+        match self.job.confirm_crop(&key){
+            Ok(())=>{
+                self.findings.clear();
+                if let Some(next)=self.next_unconfirmed_crop(){
+                    self.jump_to_output(&next);
+                    self.set_status(l.t("Nächsten Zuschnitt wählen und bestätigen.","Choose and confirm the next crop."),false);
+                }else{self.set_status(l.t("Alle manuellen Zuschnitte bestätigt.","All manual crops confirmed."),false);}
+            }
+            Err(e)=>self.set_status(e.to_string(),true)
+        }
     }
     fn workflow_back(&mut self){
         if self.busy()||self.report.is_some()||self.worker_failed||self.confirm_move||self.preset_dialog||self.system_settings||self.confirm_reset{return;}
@@ -826,7 +873,8 @@ impl ImageXar {
                 else{self.workspace=Workspace::Check;self.zoom=None;}
             }
             Workspace::Preview=>{
-                if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
+                if self.current_pending_crop().is_some(){self.confirm_current_crop();}
+                else if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
                 else if self.active_count()>0&&!self.files.is_empty(){self.workspace=Workspace::Check;self.zoom=None;}
             }
             Workspace::Check=>{
@@ -1147,7 +1195,7 @@ impl ImageXar {
                             if (changed||individual>0)&&ui.small_button(l.t("Vorlage übernehmen","Apply template")).on_hover_text(l.t("Ersetzt alle Arbeitskopien dieses Profils durch die gespeicherte Vorlage.","Replaces all working copies of this profile with the saved template.")).clicked(){apply_template=Some((id,saved));}
                         });
                     }
-                    if changed{ui.label(RichText::new(l.t("Arbeitskopie geändert","Working copy customized")).small().color(theme::WARNING));}
+                    if changed{ui.label(RichText::new(l.t("Weicht von gespeicherter Vorlage ab","Differs from saved template")).small().color(theme::WARNING));}
                 });
             });
             if selected!=active{selection_change=Some((key,selected));}
@@ -1437,20 +1485,8 @@ impl ImageXar {
                     if manual{
                         ui.label(RichText::new(if confirmed{l.t("Zuschnitt bestätigt","Crop confirmed")}else{l.t("Zuschnitt offen","Crop pending")})
                             .color(if confirmed{theme::SUCCESS}else{theme::WARNING}));
-                        if ui.add_enabled(self.editable()&&!self.crop_dirty&&self.preview.as_ref().is_some_and(|p|p.output.is_some()),
-                            theme::primary(l.t("Zuschnitt bestätigen","Confirm crop"))).clicked(){
-                            match self.job.confirm_crop(&key){
-                                Ok(())=>{
-                                    self.findings.clear();
-                                    if let Some(next)=self.next_unconfirmed_crop(){
-                                        self.jump_to_output(&next);
-                                        self.set_status(l.t("Nächsten Zuschnitt wählen und bestätigen.","Choose and confirm the next crop."),false);
-                                    }else{
-                                        self.set_status(l.t("Alle manuellen Zuschnitte bestätigt.","All manual crops confirmed."),false);
-                                    }
-                                },
-                                Err(e)=>self.set_status(e.to_string(),true)
-                            }
+                        if !confirmed{
+                            ui.label(RichText::new(l.t("Ausschnitt unten bestätigen, sobald die Ausgabevorschau bereit ist.","Confirm the crop below when the output preview is ready.")).small().color(theme::MUTED));
                         }
                     }
                     if ui.add_enabled(self.editable(),egui::Button::new(l.t("Weitere Einstellungen","More settings"))).clicked(){
@@ -1463,9 +1499,7 @@ impl ImageXar {
         if pending>0{
             ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new(format!("{pending} {}",l.t("offene Zuschnitte","pending crops"))).small().color(theme::WARNING));
-                if ui.add_enabled(self.editable(),egui::Button::new(l.t("Zum offenen Zuschnitt","Go to pending crop")).frame(false)).clicked(){
-                    if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
-                }
+                // The contextual footer is the only forward action in this step.
             });
         }
         if zoom.is_some() { self.zoom=zoom; }
@@ -1498,7 +1532,11 @@ impl ImageXar {
             match self.workspace{
                 Workspace::Images=>(l.t("Weiter zu Ausgaben","Next: outputs"),!self.files.is_empty()),
                 Workspace::Export=>(if self.next_unconfirmed_crop().is_some(){l.t("Weiter zum Zuschnitt","Next: crop")}else{l.t("Weiter zur Prüfung","Next: review")},!self.files.is_empty()&&self.active_count()>0),
-                Workspace::Preview=>(if self.next_unconfirmed_crop().is_some(){l.t("Offener Zuschnitt","Pending crop")}else{l.t("Weiter zur Prüfung","Next: review")},!self.files.is_empty()&&self.active_count()>0),
+                Workspace::Preview=>if self.current_pending_crop().is_some(){
+                    (l.t("Ausschnitt bestätigen","Confirm crop"),self.can_confirm_current_crop())
+                }else{
+                    (if self.next_unconfirmed_crop().is_some(){l.t("Nächster Zuschnitt","Next crop")}else{l.t("Weiter zur Prüfung","Next: review")},!self.files.is_empty()&&self.active_count()>0)
+                },
                 Workspace::Check=>if self.checked.is_some(){(l.t("Konvertieren","Convert"),true)}
                     else{(l.t("Auftrag prüfen","Check job"),total>0&&self.thumb_receiver.is_none())},
                 _=>(l.t("Weiter","Next"),false)
@@ -1722,20 +1760,7 @@ impl eframe::App for ImageXar {
                 Workspace::Images=>self.library(ui),
                 Workspace::Preview=>egui::ScrollArea::vertical().id_salt("preview-workspace").auto_shrink([false,false])
                     .show(ui,|ui|self.center(ui,ctx)).inner,
-                Workspace::Export|Workspace::Profiles|Workspace::Folders=>{
-                    egui::ScrollArea::vertical().id_salt(("workspace-settings",self.workspace as u8)).auto_shrink([false,false]).show(ui,|ui|{
-                        ui.add_enabled_ui(self.editable(),|ui|{
-                            // Keep individual controls comfortable instead of stretching them across an ultrawide display.
-                            ui.set_max_width(1080.0);
-                            match self.workspace{
-                                Workspace::Export=>self.export_menu(ui),
-                                Workspace::Profiles=>self.profiles_menu(ui),
-                                Workspace::Folders=>self.folders_menu(ui),
-                                _=>{}
-                            }
-                        });
-                    });
-                }
+                Workspace::Export|Workspace::Profiles|Workspace::Folders=>self.configuration_workspace(ui),
                 Workspace::Check=>self.check_workspace(ui),
                 Workspace::Results=>self.results_workspace(ui,ctx),
             }
@@ -2074,11 +2099,22 @@ mod seamless_integration_tests{
         let mut completed=0;
         while let Some(key)=app.next_unconfirmed_crop(){
             assert_eq!(app.current_key(),Some(key.clone()));
-            app.job.set_crop(&key,CropSelection{x:0.35+completed as f32*0.07,y:0.5,scale:0.8}).unwrap();
-            app.job.confirm_crop(&key).unwrap();
-            completed+=1;app.workflow_next(&ctx);
+            let crop=CropSelection{x:0.35+completed as f32*0.07,y:0.5,scale:0.8};
+            app.job.set_crop(&key,crop).unwrap();app.queue_preview();
+            // The real UI gate must reject confirmation while the encoded preview is stale.
+            app.workflow_next(&ctx);assert!(!app.job.output(&key).unwrap().confirmed());
+            let p=make_preview(&key.source,&app.preview_settings().clone(),crop).unwrap();
+            let (output,dims,bytes)=p.output.unwrap();
+            app.preview=Some(Preview{original:ctx.load_texture("e2e-original",p.original,egui::TextureOptions::LINEAR),
+                output:Some(ctx.load_texture("e2e-output",output,egui::TextureOptions::LINEAR)),
+                original_size:p.original_size,output_size:dims,input_bytes:p.input_bytes,output_bytes:bytes});
+            app.preview_requested=false;app.preview_due=None;app.crop_dirty=false;
+            assert!(app.can_confirm_current_crop());
+            app.workflow_next(&ctx);assert!(app.job.output(&key).unwrap().confirmed());
+            completed+=1;
         }
         assert_eq!(completed,4);assert_eq!(app.prepared_count(),(6,6));
+        assert_eq!(app.workspace,Workspace::Preview);app.workflow_next(&ctx);
         assert_eq!(app.workspace,Workspace::Check);
         assert!(app.receiver.is_none()&&app.checked.is_none());
         let drain=|app:&mut ImageXar|{
@@ -2132,11 +2168,9 @@ mod seamless_integration_tests{
                             egui::ScrollArea::vertical().show(ui,|ui|{
                                 match workspace{
                                     Workspace::Images=>app.library(ui),
-                                    Workspace::Export=>app.export_menu(ui),
+                                    Workspace::Export|Workspace::Profiles|Workspace::Folders=>app.configuration_workspace(ui),
                                     Workspace::Preview=>app.center(ui,ctx),
                                     Workspace::Check=>app.check_workspace(ui),
-                                    Workspace::Profiles=>app.profiles_menu(ui),
-                                    Workspace::Folders=>app.folders_menu(ui),
                                     Workspace::Results=>app.results_workspace(ui,ctx),
                                 }
                             });

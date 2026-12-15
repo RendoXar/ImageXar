@@ -1,6 +1,6 @@
 name: ImageXar application acceptance (one-off)
 
-# One-off developer check: triggered only by changing this exact workflow.
+# Final candidate developer check: triggered only by changing this exact workflow.
 # No scheduled run, no release job, no write permissions.
 on:
   push:
