@@ -18,7 +18,7 @@ Windows x64 · Rust · GPL-3.0-only
 
 ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern für Webseiten, digitale Sammlungen und Desktophintergründe. Die Verarbeitung erfolgt vollständig lokal – ohne Benutzerkonto, Internetverbindung oder separat installierte Laufzeitumgebung.
 
-**Geplanter Meilenstein:** [ImageXar 0.7.0 – THE SEAMLESS UPDATE (Konzeptspezifikation)](docs/IMAGEXAR-0.7.0-SPEC.md). Die nachfolgenden Funktionsbeschreibungen beziehen sich auf die aktuelle Implementierung, nicht auf den geplanten Umbau.
+**Entwicklungsstand:** Dieser Branch enthält die noch unveröffentlichte Implementierung von ImageXar 0.7.0 (THE SEAMLESS UPDATE). Die zuletzt veröffentlichte Version steht unter [Releases](https://github.com/RendoXar/ImageXar/releases) bereit. [Spezifikation](docs/IMAGEXAR-0.7.0-SPEC.md) und [Audit](docs/IMAGEXAR-0.7.0-AUDIT.md) dokumentieren geprüfte und offene Abnahmepunkte.
 
 ## Funktionen
 
@@ -26,24 +26,25 @@ ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern f�
 | --- | --- |
 | Import | Dateien, Ordner, Drag-and-drop, optionale Unterordner |
 | Konvertierung | WebP (verlustbehaftet oder verlustfrei), JPEG, PNG |
-| Größenanpassung | Originalabmessungen, proportionales Einpassen, zentrierter oder interaktiver Zuschnitt, Auffüllen |
-| Ausgabeprofile | Vollständige benannte Profile mit Abmessungen, Format, Qualität, Zielordner und optionalem Dateinamenszusatz; individuelle Direktausgabe |
-| Vorschau | Original und tatsächlich kodierte Ausgabe, Abmessungen, Dateigrößen und Ersparnis |
-| Stapelverarbeitung | Mehrere aktive Ausgabeprofile aus demselben Original, profilbezogene Ergebnisse, Abbruch zwischen Ausgaben |
-| Originale | Optionale Verschiebung nach geprüftem Export und geprüfter Originalkopie |
+| Größenanpassung | Originalgröße, proportionales Einpassen, zentrierter Zuschnitt, bestätigter manueller Zuschnitt, Auffüllen |
+| Ausgabeprofile | Unabhängige Maße, Formate, Qualität, Hochskalierung, Zielordner und Namenszusätze; individuelle Direktausgabe |
+| Vorschau | Original und tatsächlich kodierte Ausgabe, Maße, Dateigrößen und Ersparnis |
+| Stapelverarbeitung | Unabhängige Ausgaben aus dem Original, Vorabprüfung, ausdrückliche Konvertierung, Abbruch und gezielte Wiederholung |
+| Originale | Optionale Verschiebung erst nach geprüften Ausgaben, geprüfter Originalkopie und separater Zustimmung |
 
-Interaktive Bildausschnitte sind je Bild und Ausgabeprofil unabhängig. Ohne manuelle Auswahl wird ein zentrierter Ausschnitt verwendet.
+## Geführter Arbeitsablauf (Quellstand 0.7.0)
 
-## Ausgabeprofile und Mehrfach-Export
+1. **Bilder:** Dateien oder Ordner importieren.
+2. **Ausgaben:** Ein oder mehrere Profile auswählen; Arbeitskopien verändern, ohne gespeicherte Vorlagen unbemerkt zu überschreiben.
+3. **Zuschnitt:** Jeden erforderlichen manuellen Ausschnitt bestätigen. Automatische Ausgaben überspringen diese Station; eine freiwillige Vorschau bleibt möglich.
+4. **Prüfung:** Maße, Ziele und Konflikte prüfen, anschließend die Konvertierung ausdrücklich starten.
+5. **Ergebnisse:** Erfolge, Fehler und offene Ausgaben prüfen; geeignete Ausgaben gezielt wiederholen, ohne erfolgreiche Exporte neu zu erzeugen.
 
-Die Ausgabespalte besitzt drei getrennte Menüs: **Export** (Einzel- oder Mehrfachausgabe, Profilauswahl, Originalarchivierung und Auftragsübersicht), **Profile** (zentrale Auswahl und Bearbeitung) und **Ordner** (Standard-Zielordner und Originalordner). In der Einzelausgabe wird genau ein Profil oder die individuelle Ausgabe verwendet; die separat gespeicherte Mehrfachauswahl bleibt erhalten. Bei Mehrfachausgabe wählst du die gewünschten Profile per Checkbox. Die Vorschauauswahl befindet sich oberhalb des Ausgabebildes und bietet die aktiven Ausgaben an. Die Profilbearbeitung öffnet sich als zentrierter Dialog. Ordner werden mit ihrem Namen angezeigt; der vollständige Pfad erscheint beim Überfahren. Profile ohne eigenen Zielordner nutzen den Standard-Zielordner. Der Originalordner gilt für den gesamten Auftrag. Neue Profile und automatisch übernommene alte Abmessungsvorlagen sind in der Mehrfachauswahl zunächst deaktiviert; deren übrige Werte werden aus den zuletzt gespeicherten Konvertierungseinstellungen übernommen. Dateinamenszusätze dürfen ASCII-Buchstaben, Ziffern, Bindestriche und Unterstriche enthalten. Namenskonflikte werden wie bisher nummeriert. Die Programmeinstellungen und Sicherheitsabfragen öffnen sich ebenfalls innerhalb des Hauptfensters.
+Profile und Speicherorte sind getrennte Verwaltungsansichten. Jede Ausgabe entsteht aus dem Original, nicht aus einem vorherigen Export. Manuelle Ausschnitte müssen ausdrücklich bestätigt werden; der automatische zentrierte Zuschnitt ist eine eigene Methode.
 
 ## Download und Bedienung
 
-1. Windows-x64-ZIP aus dem [aktuellen Release](https://github.com/RendoXar/ImageXar/releases/latest) herunterladen.
-2. ZIP mit der veröffentlichten SHA-256-Prüfsumme vergleichen, entpacken und `ImageXar.exe` starten.
-3. Bilder hinzufügen, Direktausgabe oder gewünschte Ausgabeprofile aktivieren und bei Bedarf bearbeiten.
-4. Zielordner und Vorschau prüfen, dann Konvertierung starten.
+Windows-x64-ZIP aus dem [aktuellen Release](https://github.com/RendoXar/ImageXar/releases/latest) herunterladen, die SHA-256-Prüfsumme vergleichen, entpacken und `ImageXar.exe` starten. Bis zur Veröffentlichung von 0.7.0 kann das veröffentlichte Release noch die bisherige Oberfläche verwenden.
 
 Die fertige EXE benötigt weder Rust noch einen Installer. Sie ist nicht digital signiert; Windows kann deshalb eine Sicherheitswarnung anzeigen. Nur Pakete aus vertrauenswürdigen Quellen ausführen.
 
@@ -82,6 +83,10 @@ EXIF-Ausrichtung wird berücksichtigt. EXIF-, XMP- und ICC-Daten der Quelle werd
 Einstellungen werden unter `%APPDATA%\RendoXar\ImageXar\settings.json` gespeichert. Dazu gehören Ausgabeprofile, Ordnerwahl, Konvertierungsoptionen, Sprache und die Verschiebeoption. Vorschauen und Bildausschnitte bleiben im Arbeitsspeicher.
 
 Keine Telemetrie oder Benutzerkonten. Optionale Updateprüfungen kontaktieren GitHub; Bilder werden nicht übertragen. Keine dauerhaften Vorschaucaches, anwendungseigenen Registry-Einträge, Hintergrunddienste oder permanenten Protokolle. Der ausdrückliche Einstellungsreset entfernt ImageXar-Einstellungen, nicht Bilder oder andere Xar-Anwendungen. Siehe [Xar Clean Storage Standard](https://github.com/RendoXar/ImageXar/blob/main/docs/XAR-CLEAN-STORAGE.md).
+
+## Architektur
+
+Siehe [Modulverantwortlichkeiten und Sicherheitsvertrag (Englisch)](docs/ARCHITECTURE.md).
 
 ## Aus dem Quellcode bauen
 

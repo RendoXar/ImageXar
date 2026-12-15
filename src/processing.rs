@@ -243,15 +243,19 @@ pub fn encode(image: &DynamicImage, s: &Settings) -> Result<Vec<u8>> {
     dimensions_ok(w, h)?;
     if !(1..=100).contains(&s.quality) { return Err("Quality must be 1–100.".into()); }
     // Pixel-only encoders: no source EXIF, XMP or ICC payload is copied.
+    // Borrow existing RGBA pixels instead of allocating a second full-size image.
+    let pixels = match image.as_rgba8() {
+        Some(pixels) => std::borrow::Cow::Borrowed(pixels),
+        None => std::borrow::Cow::Owned(image.to_rgba8()),
+    };
     let mut bytes = Vec::new();
     match s.format {
         Format::Png => {
-            let pixels = image.to_rgba8();
             PngEncoder::new(&mut bytes).write_image(pixels.as_raw(), w, h, ExtendedColorType::Rgba8)?;
         }
         Format::Jpeg => {
             let mut flat = RgbImage::new(w, h);
-            for (dst, src) in flat.pixels_mut().zip(image.to_rgba8().pixels()) {
+            for (dst, src) in flat.pixels_mut().zip(pixels.pixels()) {
                 let a = u32::from(src[3]);
                 let blend = |i: usize| ((u32::from(src[i]) * a
                     + u32::from(s.background[i]) * (255-a) + 127) / 255) as u8;
@@ -261,7 +265,6 @@ pub fn encode(image: &DynamicImage, s: &Settings) -> Result<Vec<u8>> {
                 .encode(flat.as_raw(), w, h, ExtendedColorType::Rgb8)?;
         }
         Format::WebP => {
-            let pixels = image.to_rgba8();
             let encoder = webp::Encoder::from_rgba(pixels.as_raw(), w, h);
             bytes = encoder.encode_simple(s.lossless, f32::from(s.quality))
                 .map_err(|e| format!("WebP encoding failed: {e:?}"))?.to_vec();
@@ -774,4 +777,16 @@ mod tests {
         assert_eq!(plan_geometry(2400,1800,&denied,CropSelection::default()),Err(GeometryError::UpscalingRequired));
     }
 
+
+    #[test]
+    fn encoding_opaque_rgb_and_rgba_produces_identical_bytes() {
+        let rgb = DynamicImage::ImageRgb8(RgbImage::from_fn(11, 7, |x, y| {
+            Rgb([(x * 19) as u8, (y * 31) as u8, ((x + y) * 11) as u8])
+        }));
+        let rgba = DynamicImage::ImageRgba8(rgb.to_rgba8());
+        for (format, lossless) in [(Format::Png, false), (Format::Jpeg, false), (Format::WebP, false), (Format::WebP, true)] {
+            let settings = Settings { format, lossless, ..Settings::default() };
+            assert_eq!(encode(&rgb, &settings).unwrap(), encode(&rgba, &settings).unwrap());
+        }
+    }
 }

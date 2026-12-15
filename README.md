@@ -18,7 +18,7 @@ Windows x64 · Rust · GPL-3.0-only
 
 ImageXar is a portable Windows utility for preparing images for websites, digital collections and desktop wallpapers. It performs all image processing locally, without an account, internet connection or separate runtime installation.
 
-**Planned milestone:** [ImageXar 0.7.0 – THE SEAMLESS UPDATE (design specification, German)](docs/IMAGEXAR-0.7.0-SPEC.md). The following feature descriptions refer to the current implementation, not the planned redesign.
+**Development status:** This branch contains the unreleased ImageXar 0.7.0 (THE SEAMLESS UPDATE) implementation. The latest published version is available under [Releases](https://github.com/RendoXar/ImageXar/releases). See the [specification](docs/IMAGEXAR-0.7.0-SPEC.md) and [audit](docs/IMAGEXAR-0.7.0-AUDIT.md) for verified and outstanding acceptance checks.
 
 ## Features
 
@@ -26,24 +26,25 @@ ImageXar is a portable Windows utility for preparing images for websites, digita
 | --- | --- |
 | Import | Files, folders, drag and drop, optional subfolders |
 | Convert | WebP (lossy or lossless), JPEG, PNG |
-| Resize | Original dimensions, proportional fit, centered crop, interactive crop, padding |
-| Output profiles | Full named configurations, optional independent folders and filename suffixes; quick output |
+| Resize | Original dimensions, proportional fit, centered crop, confirmed manual crop, padding |
+| Output profiles | Independent sizes, formats, quality, upscaling permission, destinations and suffixes; quick output |
 | Preview | Original and actual encoded output, dimensions, file sizes and savings |
-| Batch export | Multiple independent outputs from one original, per-profile results, cancellation between outputs |
-| Originals | Optional relocation after verified export and verified original copy |
+| Batch export | Independent outputs from the original, preflight, explicit conversion, cancellation and targeted retry |
+| Originals | Optional relocation only after verified exports, verified original copy and separate consent |
 
-Interactive crop selections are independent for each image. Images without a manual selection use the centered crop.
+## Guided workflow (0.7.0 source)
 
-## Output profiles and multi-export
+1. **Images:** import files or folders.
+2. **Outputs:** select one or several profiles; change the working copies without silently changing saved templates.
+3. **Crop:** confirm each required manual crop. Automatic outputs skip this step; optional preview remains available.
+4. **Review:** check dimensions, destinations and conflicts, then explicitly start conversion.
+5. **Results:** review successes, failures and pending outputs; retry eligible work without recreating successful exports.
 
-The output panel separates **Export** (single or multiple outputs, profile selection, archive switch and job summary), **Profiles** (central editing) and **Folders** (default destination and originals folder). Single output uses exactly one profile or Quick output; the separately saved multiple-output selection remains intact. Multiple output uses checkboxes. The preview selector above the output image lists active outputs. Folder controls show the folder name and reveal the full path on hover. Each profile stores dimensions, resize, format, quality, optional destination and filename suffix. Profiles without a destination use the default output folder. Each output is calculated from the captured original; only after all outputs verify can the original be moved to the shared originals folder. Partial failures retain successful exports and the source. Legacy dimension presets are copied into disabled profiles using the last saved conversion settings. New profiles are disabled in the multiple-output selection until selected. Settings and confirmation dialogs stay centered inside the main application.
+Profiles and locations are separate configuration views. Every output uses the original, not another export. A manual crop must be explicitly confirmed; a centered automatic crop is a separate method.
 
 ## Download and use
 
-1. Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest).
-2. Compare the ZIP with its published SHA-256 checksum, extract the package and run `ImageXar.exe`.
-3. Add images, select dimensions, resize mode, output format and quality.
-4. Choose an output folder, inspect the preview and start conversion.
+Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest), compare the SHA-256 checksum, extract and run `ImageXar.exe`. The published release may use the previous interface until 0.7.0 is released.
 
 The prebuilt executable requires neither Rust nor an installer. It is not digitally signed; Windows may display a security warning. Only run a package obtained from a trusted source.
 
@@ -82,6 +83,10 @@ Open **Settings** in the footer to check for published releases. Optional startu
 Settings are stored in `%APPDATA%\RendoXar\ImageXar\settings.json`. This includes output profiles, selected directories, conversion options, language and the relocation switch. Preview textures and crop selections stay in memory.
 
 No telemetry or accounts. Optional update checks contact GitHub; no image files are uploaded. No persistent preview cache, application registry entries, background service or permanent logs. The explicit local-settings reset removes ImageXar preferences, not images or other Xar applications. See [Xar Clean Storage Standard](https://github.com/RendoXar/ImageXar/blob/main/docs/XAR-CLEAN-STORAGE.md).
+
+## Architecture
+
+See [module responsibilities and safety contract](docs/ARCHITECTURE.md).
 
 ## Build from source
 

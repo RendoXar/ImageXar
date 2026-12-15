@@ -1,12 +1,14 @@
-# ImageXar 0.6.1
+# ImageXar 0.7.0 – THE SEAMLESS UPDATE (draft notes)
 
-- Three separate output menus: Export, Profiles and Folders.
-- Single output with a profile dropdown or Quick output; multiple output with a compact checkbox list. Both selections are saved independently, preserving the previous active outputs on migration.
-- Central profile management, with one edit action and a centered profile editor.
-- Preview selection above the output image, limited to active outputs.
-- Folder names instead of long paths; full path available on hover.
-- Compact job summary and archive switch; no repeated technical fields or folder paths in the Export menu.
-- Regression tests for mode migration, independent selections, persistence and profile deletion.
-- Image processing, original protection, centered program settings and updater recovery unchanged.
+Compact. Consistent. Focused.
 
-Windows x64. Unsigned; verify SHA256SUMS.txt. No launcher or installer required.
+- Guided workflow: images, outputs, required crops, preflight, results.
+- Independent working copies of saved profiles and explicit manual crop confirmation.
+- Actual encoded previews, precise geometry and per-output upscaling permission.
+- Preflight with explicit conversion, separate original relocation consent and collision handling.
+- Per-output results and targeted retry with revalidation.
+- Unified graphite interface with restrained cyan accents and separate profile/location management.
+
+Existing updater and settings storage remain unchanged. Windows x64; unsigned, verify SHA256SUMS.txt. No launcher or installer required.
+
+These notes describe the planned 0.7.0 release; publication and final acceptance remain pending.
