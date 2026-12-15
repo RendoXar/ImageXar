@@ -349,7 +349,7 @@ impl ImageXar {
         }
         self.findings.clear();
         let l = self.language;
-        self.set_status(format!("{count} {}", l.t("Bilder hinzugefügt", "images added")), false);
+        self.set_status(format!("{} {}",image_count(l,count),l.t("hinzugefügt","added")), false);
     }
 
     fn remove_selected(&mut self) {
@@ -674,7 +674,7 @@ impl ImageXar {
     fn library(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
         theme::heading(ui,l.t("Welche Bilder möchtest du bearbeiten?","Which images do you want to process?"));
-        ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
+        ui.label(RichText::new(image_count(l,self.files.len())).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.add_space(6.0);
         ui.add_enabled_ui(self.editable(), |ui| {
@@ -759,21 +759,29 @@ impl ImageXar {
         self.zoom=None;self.preset_dialog=true;
     }
     fn configuration_workspace(&mut self,ui:&mut egui::Ui){
-        egui::ScrollArea::vertical().id_salt(("workspace-settings",self.workspace as u8)).auto_shrink([false,false]).show(ui,|ui|{
-            let width=ui.available_width().min(1080.0);
-            let inset=((ui.available_width()-width)/2.0).max(0.0);
-            ui.horizontal_top(|ui|{
-                if inset>0.0{ui.add_space(inset);}
-                ui.allocate_ui_with_layout(egui::vec2(width,0.0),egui::Layout::top_down(egui::Align::Min),|ui|{
-                    ui.set_min_width(width);ui.set_max_width(width);
-                    ui.add_enabled_ui(self.editable(),|ui|{
-                        match self.workspace{
-                            Workspace::Export=>self.export_menu(ui),
-                            Workspace::Profiles=>self.profiles_menu(ui),
-                            Workspace::Folders=>self.folders_menu(ui),
-                            _=>{}
-                        }
-                    });
+        let width=(ui.available_width()-12.0).clamp(100.0,1080.0);
+        let inset=((ui.available_width()-width)/2.0).max(0.0);
+        ui.horizontal_top(|ui|{
+            if inset>0.0{ui.add_space(inset);}
+            ui.allocate_ui_with_layout(egui::vec2(width,ui.available_height()),egui::Layout::top_down(egui::Align::Min),|ui|{
+                ui.set_min_width(width);ui.set_max_width(width);
+                ui.add_enabled_ui(self.editable(),|ui|{
+                    if self.workspace==Workspace::Export{
+                        self.export_header(ui);
+                        // Keep the summary and mode selection visible while the list scrolls.
+                        let list_height=(ui.available_height()-82.0).max(72.0);
+                        egui::ScrollArea::vertical().id_salt("guided-profile-list").max_height(list_height).auto_shrink([false,true])
+                            .show(ui,|ui|self.export_menu(ui));
+                        self.export_summary(ui);
+                    }else{
+                        egui::ScrollArea::vertical().id_salt(("workspace-settings",self.workspace as u8)).auto_shrink([false,false]).show(ui,|ui|{
+                            match self.workspace{
+                                Workspace::Profiles=>self.profiles_menu(ui),
+                                Workspace::Folders=>self.folders_menu(ui),
+                                _=>{}
+                            }
+                        });
+                    }
                 });
             });
         });
@@ -792,7 +800,16 @@ impl ImageXar {
                 let skipped=i==2&&stage>2&&!self.has_manual_outputs();
                 let complete=i<stage&&!skipped;let selected=i==stage&&self.management_return.is_none();
                 let color=if selected{theme::CYAN}else if complete{theme::SUCCESS}else{theme::MUTED};
-                ui.label(RichText::new(format!("{}  {label}",if skipped{"–".into()}else if complete{"✓".into()}else{format!("{:02}",i+1)})).size(14.0).color(color).strong());
+                // Draw the completed check mark instead of relying on a font glyph.
+                if complete{
+                    let (rect,_)=ui.allocate_exact_size(egui::vec2(12.0,16.0),egui::Sense::hover());
+                    let c=rect.center();
+                    ui.painter().line_segment([c+egui::vec2(-4.0,0.0),c+egui::vec2(-1.0,3.0)],egui::Stroke::new(1.7_f32,color));
+                    ui.painter().line_segment([c+egui::vec2(-1.0,3.0),c+egui::vec2(5.0,-4.0)],egui::Stroke::new(1.7_f32,color));
+                    ui.label(RichText::new(label).size(14.0).color(color).strong());
+                }else{
+                    ui.label(RichText::new(format!("{}  {label}",if skipped{"–".into()}else{format!("{:02}",i+1)})).size(14.0).color(color).strong());
+                }
                 if i<4{ui.label(RichText::new("›").color(theme::BORDER));}
             }
             ui.add_space(16.0);
@@ -962,7 +979,12 @@ impl ImageXar {
         ui.add_space(8.0);
         let mut jump=None;let mut source_jump=None;let mut folders=false;let mut profile_edit=None;
         egui::ScrollArea::vertical().id_salt("job-check-scroll").show(ui,|ui|{
+            let collisions=self.findings.iter().filter(|f|f.code==Code::NameCollision&&matches!(f.scope,Scope::Output(_))).count();
+            if collisions>0{
+                ui.label(RichText::new(format!("{}: {collisions} · {}",l.t("Namenskonflikte","Name collisions"),l.t("Neue Dateien werden nummeriert.","New files will be numbered."))).color(theme::WARNING));
+            }
             for finding in &self.findings{
+                if finding.code==Code::NameCollision&&matches!(finding.scope,Scope::Output(_)){continue;}
                 let target=match &finding.scope{
                     Scope::Output(key)=>format!("{} · {}",filename(&key.source),self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default()),
                     Scope::Source(path)|Scope::Directory(path)=>display_path(path),
@@ -998,7 +1020,7 @@ impl ImageXar {
                 }
             }
             theme::heading(ui,l.t("Geplante Dateien","Planned files"));
-            ui.label(RichText::new(l.t("Bestehende Dateien werden nicht überschrieben; bei Kollision wird nummeriert.","Existing files are not overwritten; collisions are numbered.")).small().color(theme::MUTED));
+            ui.label(RichText::new(l.t("Maße zeigen die tatsächliche Ausgabe. Einpassen nutzt Zielmaße als Obergrenze.","Dimensions show the actual output. Fit uses target dimensions as an upper limit.")).small().color(theme::MUTED));
             // Bounded paging lets the user inspect every planned output.
             const PAGE:usize=50;
             let keys:Vec<_>=self.job.active_keys().cloned().collect();
@@ -1011,16 +1033,32 @@ impl ImageXar {
                     if ui.add_enabled(self.review_page<last,egui::Button::new("›")).clicked(){self.review_page+=1;}
                 });
             }
+            let mut last_source:Option<&Path>=None;
             for key in keys.iter().skip(self.review_page*PAGE).take(PAGE){
                 let Some(p)=self.job.output(key)else{continue;};
+                if last_source!=Some(key.source.as_path()){
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(filename(&key.source)).strong()).on_hover_text(display_path(&key.source));
+                    last_source=Some(key.source.as_path());
+                }
                 let Some(r)=self.job.readiness(key,self.output.as_deref())else{continue;};
                 let name=self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default();
                 let config=p.config();
                 ui.push_id((&key.source,key.profile),|ui|{
                     ui.horizontal_wrapped(|ui|{
-                        ui.label(RichText::new(format!("{} · {}",filename(&key.source),name)).strong());
+                        ui.label(RichText::new(name).strong());
                         match r{
-                            Readiness::Ready(g)=>{ui.label(RichText::new(format!("{} × {} px · {}",g.output.0,g.output.1,config.settings.format.label())).small().color(theme::SUCCESS));}
+                            Readiness::Ready(g)=>{
+                                ui.label(RichText::new(format!("{} × {} px · {}",g.output.0,g.output.1,config.settings.format.label())).color(theme::SUCCESS));
+                                if config.settings.resize==Resize::Fit&&g.output!=(config.settings.width,config.settings.height){
+                                    ui.label(RichText::new(format!("{} {} × {}",l.t("max.","max."),config.settings.width,config.settings.height)).small().color(theme::MUTED));
+                                }
+                                if let Some(stamp)=self.job.source_stamp(&key.source){
+                                    if geometry_upscaled(g,stamp.dimensions){
+                                        ui.label(RichText::new(l.t("Wird hochskaliert","Will be upscaled")).small().color(theme::WARNING));
+                                    }
+                                }
+                            }
                             _=>{
                                 ui.label(RichText::new(self.readiness_text(r)).color(theme::WARNING));
                                 if can_edit&&ui.small_button(l.t("Beheben","Resolve")).clicked(){
@@ -1031,9 +1069,19 @@ impl ImageXar {
                     });
                     let dest=config.output.as_deref().or(self.output.as_deref());
                     let planned=key.source.file_stem().map(|stem|format!("{}{}.{}",stem.to_string_lossy(),config.suffix,config.settings.format.extension())).unwrap_or_default();
-                    ui.label(RichText::new(format!("{planned} · {}",resize_label(l,config.settings.resize))).small().color(theme::TEXT));
-                    ui.label(RichText::new(dest.map(display_path).unwrap_or_else(||l.t("Zielordner fehlt","Missing destination").into())).small().color(theme::MUTED));
-                    ui.add_space(5.0);
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(RichText::new(format!("{planned} · {}",resize_label(l,config.settings.resize))).small().color(theme::TEXT));
+                        let numbered=self.findings.iter().any(|f|f.code==Code::NameCollision&&matches!(&f.scope,Scope::Output(k) if k==key));
+                        if numbered{
+                            ui.label(RichText::new(l.t("wird nummeriert","will be numbered")).small().color(theme::WARNING));
+                        }
+                    });
+                    if config.output.is_some(){
+                        ui.label(RichText::new(dest.map(display_path).unwrap_or_else(||l.t("Zielordner fehlt","Missing destination").into())).small().color(theme::MUTED));
+                    }else if dest.is_some(){
+                        ui.label(RichText::new(l.t("Standardziel","Default destination")).small().color(theme::MUTED));
+                    }
+                    ui.add_space(2.0);
                 });
             }
             if last>0&&can_edit{
@@ -1132,10 +1180,9 @@ impl ImageXar {
         });
     }
 
-    fn export_menu(&mut self,ui:&mut egui::Ui){
+    fn export_header(&mut self,ui:&mut egui::Ui){
         let l=self.language;
         theme::heading(ui,l.t("Welche Ausgaben möchtest du erstellen?","What do you want to create?"));
-        ui.label(RichText::new(format!("{} {}",self.files.len(),l.t("Originale im Auftrag","originals in this job"))).color(theme::MUTED));
         let mut multi=self.prefs.multi_mode.unwrap_or(false);
         let before=multi;
         ui.horizontal_wrapped(|ui|{
@@ -1143,9 +1190,11 @@ impl ImageXar {
             ui.radio_value(&mut multi,true,l.t("Mehrfachausgabe","Multiple outputs"));
         });
         if before!=multi{self.prefs.multi_mode=Some(multi);self.sync_preview_selection();self.save_preferences();}
-        ui.add_space(8.0);
-        ui.label(RichText::new(l.t("Ausgabeprofile","Output profiles")).strong());
-        ui.label(RichText::new(l.t("Wähle die gewünschten Ausgaben. Änderungen hier gelten nur im Auftrag.","Choose the desired outputs. Customizations here apply only to this job.")).small().color(theme::MUTED));
+        ui.label(RichText::new(l.t("Wähle die Ausgabeprofile. Anpassungen ändern nur den aktuellen Auftrag.","Select output profiles. Customizations only change this job.")).small().color(theme::MUTED));
+    }
+    fn export_menu(&mut self,ui:&mut egui::Ui){
+        let l=self.language;
+        let multi=self.prefs.multi_mode.unwrap_or(false);
         let keys=std::iter::once(None).chain((0..self.prefs.profiles.len()).map(Some)).collect::<Vec<_>>();
         let mut selection_change=None;let mut edit=None;let mut manual_profile=None;let mut apply_template=None;
         for key in keys{
@@ -1168,8 +1217,9 @@ impl ImageXar {
             ui.push_id(id,|ui|{
                 egui::Frame::default().fill(if active{theme::PANEL}else{theme::WINDOW})
                     .stroke(egui::Stroke::new(1.0_f32,if active{theme::BORDER}else{egui::Color32::from_rgb(35,43,49)}))
-                    .corner_radius(6).inner_margin(egui::Margin::same(10)).show(ui,|ui|{
+                    .corner_radius(6).inner_margin(egui::Margin::same(8)).show(ui,|ui|{
                     ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y=4.0;
                     ui.horizontal_wrapped(|ui|{
                         if multi{
                             ui.checkbox(&mut selected,RichText::new(&name).strong());
@@ -1183,19 +1233,19 @@ impl ImageXar {
                                 ui.label(RichText::new(l.t("Automatisch","Automatic")).small().color(theme::MUTED));
                             }
                         }
-                    });
-                    ui.label(RichText::new(format!("{}  ·  {}",settings_summary(l,&template.settings),resize_label(l,template.settings.resize))).small().color(theme::MUTED));
-                    if individual>0{
-                        ui.label(RichText::new(format!("{individual} {}",l.t("individuell angepasste Ausgaben","individually customized outputs"))).small().color(theme::MUTED));
-                    }
-                    if active{
-                        ui.horizontal_wrapped(|ui|{
+                        if active{
                             if ui.small_button(l.t("Anpassen","Customize")).clicked(){edit=Some(key);}
                             if manual<self.files.len()&&ui.small_button(l.t("Manuell zuschneiden","Crop manually")).on_hover_text(l.t("Für alle Bilder dieses Profils im Auftrag.","For every image in this job profile.")).clicked(){manual_profile=Some(id);}
                             if (changed||individual>0)&&ui.small_button(l.t("Vorlage übernehmen","Apply template")).on_hover_text(l.t("Ersetzt alle Arbeitskopien dieses Profils durch die gespeicherte Vorlage.","Replaces all working copies of this profile with the saved template.")).clicked(){apply_template=Some((id,saved));}
-                        });
-                    }
-                    if changed{ui.label(RichText::new(l.t("Weicht von gespeicherter Vorlage ab","Differs from saved template")).small().color(theme::WARNING));}
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(RichText::new(format!("{}  ·  {}  ·  {}",settings_summary(l,&template.settings),resize_label(l,template.settings.resize),upscale_permission(l,&template.settings))).small().color(theme::MUTED));
+                        if individual>0{
+                            ui.label(RichText::new(format!("{individual} {}",l.t("individuell angepasste Ausgaben","individually customized outputs"))).small().color(theme::MUTED));
+                        }
+                        if changed{ui.label(RichText::new(l.t("Temporär angepasst","Customized for job")).small().color(theme::WARNING));}
+                    });
                 });
             });
             if selected!=active{selection_change=Some((key,selected));}
@@ -1215,14 +1265,16 @@ impl ImageXar {
                 Err(e)=>self.set_status(e.to_string(),true),
             }
         }
-        ui.add_space(12.0);
+    }
+    fn export_summary(&mut self,ui:&mut egui::Ui){
+        let l=self.language;
         let total=self.job.active_keys().count();
         let pending=self.job.active_keys().filter(|key|self.job.output(key).is_some_and(|p|p.config().settings.resize==Resize::Manual&&!p.confirmed())).count();
         ui.horizontal_wrapped(|ui|{
             ui.label(RichText::new(format!("{} {}",total,l.t("Ausgaben geplant","planned outputs"))).font(theme::bold(18.0)).color(theme::TITLE));
             if pending>0{ui.label(RichText::new(format!("{pending} {}",l.t("Zuschnitte erforderlich","crops required"))).color(theme::WARNING));}
         });
-        if ui.add_enabled(total>0,egui::Button::new(l.t("Ausgaben in der Vorschau ansehen","Review outputs in preview")).frame(false)).clicked(){
+        if ui.add_enabled(self.editable()&&total>0,egui::Button::new(l.t("Ausgaben in der Vorschau ansehen","Review outputs in preview")).frame(false)).clicked(){
             self.workspace=Workspace::Preview;self.queue_preview();
         }
     }
@@ -1409,11 +1461,11 @@ impl ImageXar {
         let keys=self.prefs.export_keys();
         let has_output=!keys.is_empty();
         let mut choice=self.preview_profile;
-        ui.columns(2,|cols|{
-            cols[0].label(RichText::new(l.t("Bildvergleich","Image comparison")).small().color(theme::MUTED));
-            cols[1].add_enabled_ui(self.editable(),|ui|{
+        ui.horizontal_wrapped(|ui|{
+            ui.label(l.t("Ausgabeprofil","Output profile"));
+            ui.add_enabled_ui(self.editable(),|ui|{
                 if has_output{
-                    egui::ComboBox::from_id_salt("preview-profile").width(ui.available_width())
+                    egui::ComboBox::from_id_salt("preview-profile").width(200.0)
                         .selected_text(self.profile_name(choice)).show_ui(ui,|ui|{
                             for key in &keys{ui.selectable_value(&mut choice,*key,self.profile_name(*key));}
                         });
@@ -1439,6 +1491,7 @@ impl ImageXar {
                     });
                     let s=self.preview_settings();
                     if s.resize!=Resize::Original{ui.label(RichText::new(format!("{} × {} px",s.width,s.height)).small().color(theme::MUTED));}
+                    ui.label(RichText::new(upscale_permission(l,s)).small().color(theme::MUTED));
                     ui.label(RichText::new(l.t("Nur diese Ausgabe","This output only")).small().color(theme::MUTED));
                 });
                 if mode!=before{
@@ -1449,7 +1502,7 @@ impl ImageXar {
         let settings=self.preview_settings().clone();
         ui.add_space(4.0);
         let space=ctx.screen_rect().height();
-        let height=(space-390.0).clamp(110.0,1100.0);
+        let height=(space-475.0).clamp(110.0,1100.0);
         let format = if settings.format == Format::Png || settings.lossless && settings.format == Format::WebP {
             settings.format.label().to_owned()
         } else { format!("{}, {} %",settings.format.label(),settings.quality) };
@@ -1554,8 +1607,8 @@ impl ImageXar {
                 }else if ui.add_enabled(allowed&&!busy&&!modal,theme::primary(action)).clicked(){self.workflow_next(ctx);}
                 if self.management_return.is_none()&&!matches!(self.workspace,Workspace::Images|Workspace::Results)
                     &&ui.add_enabled(!busy&&!modal,egui::Button::new(l.t("Zurück","Back")).frame(false)).clicked(){self.workflow_back();}
-                if total>0&&self.report.is_none()&&!self.executing{
-                    ui.label(RichText::new(format!("{ready}/{total}")).color(if ready==total&&!self.findings.iter().any(|f|f.blocking){theme::SUCCESS}else{theme::MUTED})).on_hover_text(l.t("Vorbereitete Ausgaben","Prepared outputs"));
+                if total>0&&self.report.is_none()&&!self.executing&&matches!(self.workspace,Workspace::Export|Workspace::Preview|Workspace::Check){
+                    ui.label(RichText::new(format!("{ready}/{total} {}",l.t("bereit","ready"))).color(if ready==total&&!self.findings.iter().any(|f|f.blocking){theme::SUCCESS}else{theme::MUTED})).on_hover_text(l.t("Vorbereitete Ausgaben","Prepared outputs"));
                 }
                 if busy{ui.spinner();}
             });
@@ -1580,8 +1633,25 @@ fn folder_button(ui:&mut egui::Ui,path:Option<&Path>,l:Language)->bool{
     clicked
 }
 
+fn image_count(l:Language,n:usize)->String{
+    format!("{n} {}",if n==1{l.t("Bild","image")}else{l.t("Bilder","images")})
+}
+
+fn upscale_permission(l:Language,s:&Settings)->&'static str{
+    if s.resize==Resize::Original{l.t("Keine Größenanpassung","No resizing")}
+    else if s.upscale{l.t("Hochskalierung erlaubt","Upscaling allowed")}
+    else{l.t("Hochskalierung aus","Upscaling off")}
+}
+
+fn geometry_upscaled(g:processing::Geometry,source:(u32,u32))->bool{
+    let pixels=g.crop.map(|(_,_,w,h)|(w,h)).unwrap_or(source);
+    g.fitted.0>pixels.0||g.fitted.1>pixels.1
+}
+
 fn settings_summary(l:Language,s:&Settings)->String{
-    let dims=if s.resize==Resize::Original{l.t("Originalgröße","Original size").into()}else{format!("{} × {}",s.width,s.height)};
+    let dims=if s.resize==Resize::Original{l.t("Originalgröße","Original size").into()}
+        else if s.resize==Resize::Fit{format!("{} {} × {}",l.t("max.","max."),s.width,s.height)}
+        else{format!("{} × {}",s.width,s.height)};
     let quality=if s.format==Format::Png||(s.format==Format::WebP&&s.lossless){l.t("verlustfrei","lossless").into()}else{format!("{} %",s.quality)};
     format!("{dims} · {} · {quality}",s.format.label())
 }
@@ -1710,7 +1780,13 @@ fn crop_editor(ui:&mut egui::Ui,texture:&TextureHandle,source:(u32,u32),settings
         });
     });
     if let Ok((_,_,w,h))=processing::crop_bounds(source.0,source.1,settings,*crop){
-        ui.label(RichText::new(format!("{w} × {h} px · {}",l.t("Auswahl","Selection"))).small().color(theme::MUTED));
+        let needs=w<settings.width||h<settings.height;
+        ui.horizontal_wrapped(|ui|{
+            ui.label(RichText::new(format!("{w} × {h} px · {}",l.t("Auswahl","Selection"))).small().color(theme::MUTED));
+            if needs{
+                ui.label(RichText::new(if settings.upscale{l.t("Wird hochskaliert","Will be upscaled")}else{l.t("Zu klein für Zielgröße","Too small for target size")}).small().color(if settings.upscale{theme::WARNING}else{theme::ERROR}));
+            }
+        });
     }
 }
 
@@ -2181,6 +2257,21 @@ mod seamless_integration_tests{
                 }
             }
         }
+    }
+
+    #[test]
+    fn actual_upscaling_uses_crop_or_fitted_pixels_not_canvas(){
+        let s=Settings{width:960,height:499,resize:Resize::Manual,upscale:true,..Default::default()};
+        let g=processing::plan_geometry(832,1248,&s,CropSelection::default()).unwrap();
+        assert!(geometry_upscaled(g,(832,1248)));
+        let fit=Settings{resize:Resize::Fit,upscale:false,..s.clone()};
+        let g=processing::plan_geometry(832,1248,&fit,CropSelection::default()).unwrap();
+        assert_eq!(g.output,(333,499));
+        assert!(!geometry_upscaled(g,(832,1248)));
+        let pad=Settings{width:960,height:1200,resize:Resize::Pad,upscale:false,..s};
+        let g=processing::plan_geometry(100,100,&pad,CropSelection::default()).unwrap();
+        assert_eq!(g.output,(960,1200));assert!(!geometry_upscaled(g,(100,100)));
+        assert_eq!(image_count(Language::German,1),"1 Bild");
     }
 
 }
