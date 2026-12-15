@@ -29,3 +29,5 @@ Second [Windows verification run 49533657227](https://github.com/RendoXar/ImageX
 ## Second run result and third verification
 
 Run 49533657227 verified the exact dependency artifact and Rust 1.100.1, then stopped at one remaining Rustfmt line-wrap difference in the changed crop_editor call (app.rs:2245). Clippy, tests and build were skipped. Applied the exact one-line formatting correction. Reconstructed Cargo.lock from the verified log and checked the Git blob identity against the recorded artifact blob SHA `deb6216910d7e18ffa1309fd7b38eb5ca883cca9` before committing it. Third one-off run verifies the checked-in lockfile SHA-256, formatting (except byte-identical updater), strict Clippy, tests and build, and uploads an executable for native acceptance. Permanent release workflow still needs adoption of locked resolution. No release, no updater changes.
+
+Third [Windows verification run 49533999084](https://github.com/RendoXar/ImageXar/actions/runs/49533999084), source `7e7d56bdbb83c13baa798cbd32f4b19db08d6451`. Trigger removed in `daac060a53e306370187a0708b59b134f161c195`. Results pending; no merge or release.
