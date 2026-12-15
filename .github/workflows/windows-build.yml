@@ -28,12 +28,10 @@ jobs:
         uses: actions/checkout@v4
       - name: Rust toolchain
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
           rustc --version
           cargo --version
-      - name: Resolve dependencies
-        run: cargo generate-lockfile
       - name: Test core functions
         run: cargo test --locked
       - name: Build Windows executable

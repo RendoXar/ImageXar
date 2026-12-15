@@ -1503,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "imagexar"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "eframe",
  "image",

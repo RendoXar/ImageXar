@@ -18,7 +18,7 @@ Windows x64 · Rust · GPL-3.0-only
 
 ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern für Webseiten, digitale Sammlungen und Desktophintergründe. Die Verarbeitung erfolgt vollständig lokal – ohne Benutzerkonto, Internetverbindung oder separat installierte Laufzeitumgebung.
 
-**Entwicklungsstand:** Dieser Branch enthält die noch unveröffentlichte Implementierung von ImageXar 0.7.0 (THE SEAMLESS UPDATE). Die zuletzt veröffentlichte Version steht unter [Releases](https://github.com/RendoXar/ImageXar/releases) bereit. [Spezifikation](docs/IMAGEXAR-0.7.0-SPEC.md) und [Audit](docs/IMAGEXAR-0.7.0-AUDIT.md) dokumentieren geprüfte und offene Abnahmepunkte.
+**Quellversion:** ImageXar 0.7.0 (THE SEAMLESS UPDATE). Veröffentlichte Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases), Entwicklungs- und Prüfnachweise in der [Spezifikation](docs/IMAGEXAR-0.7.0-SPEC.md) und im [Qualitätsaudit](docs/IMAGEXAR-0.7.0-FINAL-QUALITY.md).
 
 ## Funktionen
 
@@ -44,7 +44,7 @@ Profile und Speicherorte sind getrennte Verwaltungsansichten. Jede Ausgabe entst
 
 ## Download und Bedienung
 
-Windows-x64-ZIP aus dem [aktuellen Release](https://github.com/RendoXar/ImageXar/releases/latest) herunterladen, die SHA-256-Prüfsumme vergleichen, entpacken und `ImageXar.exe` starten. Bis zur Veröffentlichung von 0.7.0 kann das veröffentlichte Release noch die bisherige Oberfläche verwenden.
+Windows-x64-ZIP aus dem [aktuellen Release](https://github.com/RendoXar/ImageXar/releases/latest) herunterladen, die SHA-256-Prüfsumme vergleichen, entpacken und `ImageXar.exe` starten.
 
 Die fertige EXE benötigt weder Rust noch einen Installer. Sie ist nicht digital signiert; Windows kann deshalb eine Sicherheitswarnung anzeigen. Nur Pakete aus vertrauenswürdigen Quellen ausführen.
 
@@ -90,11 +90,11 @@ Siehe [Modulverantwortlichkeiten und Sicherheitsvertrag (Englisch)](docs/ARCHITE
 
 ## Aus dem Quellcode bauen
 
-Voraussetzungen: Rust stable mit Windows-MSVC-Toolchain und Visual Studio C++ Build Tools einschließlich Windows SDK.
+Voraussetzungen: Rust 1.100.1 (Toolchain des Release-Builds) mit Windows-MSVC-Toolchain und Visual Studio C++ Build Tools einschließlich Windows SDK.
 
 ```powershell
-cargo test
-cargo build --release
+cargo test --locked
+cargo build --locked --release
 ```
 
 Programmdatei: `target/release/imagexar.exe`. Der [Windows-Workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) führt Tests aus, baut die EXE und erstellt bei Änderungen der Versionsdatei auf Main automatisch einen Release-Entwurf. Manuelle Builds bleiben möglich, die Veröffentlichung erfolgt ausdrücklich.

@@ -1,4 +1,4 @@
-# ImageXar 0.7.0 – THE SEAMLESS UPDATE (draft notes)
+# ImageXar 0.7.0 – THE SEAMLESS UPDATE
 
 Compact. Consistent. Focused.
 
@@ -11,4 +11,3 @@ Compact. Consistent. Focused.
 
 Existing updater and settings storage remain unchanged. Windows x64; unsigned, verify SHA256SUMS.txt. No launcher or installer required.
 
-These notes describe the planned 0.7.0 release; publication and final acceptance remain pending.

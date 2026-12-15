@@ -18,7 +18,7 @@ Windows x64 · Rust · GPL-3.0-only
 
 ImageXar is a portable Windows utility for preparing images for websites, digital collections and desktop wallpapers. It performs all image processing locally, without an account, internet connection or separate runtime installation.
 
-**Development status:** This branch contains the unreleased ImageXar 0.7.0 (THE SEAMLESS UPDATE) implementation. The latest published version is available under [Releases](https://github.com/RendoXar/ImageXar/releases). See the [specification](docs/IMAGEXAR-0.7.0-SPEC.md) and [audit](docs/IMAGEXAR-0.7.0-AUDIT.md) for verified and outstanding acceptance checks.
+**Source version:** ImageXar 0.7.0 (THE SEAMLESS UPDATE). See [Releases](https://github.com/RendoXar/ImageXar/releases) for published downloads and the [specification](docs/IMAGEXAR-0.7.0-SPEC.md) and [quality audit](docs/IMAGEXAR-0.7.0-FINAL-QUALITY.md) for development and verification details.
 
 ## Features
 
@@ -44,7 +44,7 @@ Profiles and locations are separate configuration views. Every output uses the o
 
 ## Download and use
 
-Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest), compare the SHA-256 checksum, extract and run `ImageXar.exe`. The published release may use the previous interface until 0.7.0 is released.
+Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest), compare the SHA-256 checksum, extract and run `ImageXar.exe`.
 
 The prebuilt executable requires neither Rust nor an installer. It is not digitally signed; Windows may display a security warning. Only run a package obtained from a trusted source.
 
@@ -90,11 +90,11 @@ See [module responsibilities and safety contract](docs/ARCHITECTURE.md).
 
 ## Build from source
 
-Requirements: stable Rust with the Windows MSVC toolchain and Visual Studio C++ Build Tools, including the Windows SDK.
+Requirements: Rust 1.100.1 (the release build toolchain) with the Windows MSVC toolchain and Visual Studio C++ Build Tools, including the Windows SDK.
 
 ```powershell
-cargo test
-cargo build --release
+cargo test --locked
+cargo build --locked --release
 ```
 
 Executable: `target/release/imagexar.exe`. The [Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) runs tests, builds the executable and prepares a draft release on version-file changes on main. Manual builds remain available; publication is explicit.
