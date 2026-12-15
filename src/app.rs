@@ -1167,7 +1167,7 @@ impl ImageXar {
             let changed=template.settings!=saved.settings||template.output!=saved.output||template.suffix!=saved.suffix;
             ui.push_id(id,|ui|{
                 egui::Frame::default().fill(if active{theme::PANEL}else{theme::WINDOW})
-                    .stroke(egui::Stroke::new(1.0,if active{theme::BORDER}else{egui::Color32::from_rgb(35,43,49)}))
+                    .stroke(egui::Stroke::new(1.0_f32,if active{theme::BORDER}else{egui::Color32::from_rgb(35,43,49)}))
                     .corner_radius(6).inner_margin(egui::Margin::same(10)).show(ui,|ui|{
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_wrapped(|ui|{
