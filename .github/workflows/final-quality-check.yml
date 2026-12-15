@@ -1,0 +1,39 @@
+name: ImageXar final quality check (one-off 3)
+on:
+  push:
+    branches: ['quality/0.7.0-final']
+    paths: ['.github/workflows/final-quality-check.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          rustup override set 1.100.1
+          rustc --version
+          cargo --version
+      - name: Verify committed lockfile
+        shell: pwsh
+        run: |
+          $actual = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne '74e8a9c0af598849ebf9ea606999da549bdc1f09a128f2a6d5a3af7560d5aa6f') { throw 'Lockfile mismatch' }
+      - name: Formatting check (excluding unchanged updater)
+        run: rustfmt --edition 2021 --config skip_children=true --check build.rs src/app.rs src/app/output_views.rs src/chrome.rs src/execution.rs src/job.rs src/lib.rs src/main.rs src/preferences.rs src/preflight.rs src/processing.rs src/theme.rs
+      - name: Strict Clippy check
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test core functions
+        run: cargo test --locked
+      - name: Build Windows executable
+        run: cargo build --locked --release
+      - name: Upload portable quality build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImageXar-quality-Windows-x64
+          path: target/release/imagexar.exe
+          if-no-files-found: error
+          retention-days: 7

@@ -2245,15 +2245,7 @@ impl ImageXar {
             let p = self.preview.as_ref();
             if manual {
                 if let Some(p) = p {
-                    crop_editor(
-                        &mut cols[0],
-                        p,
-                        &settings,
-                        &mut crop,
-                        height,
-                        l,
-                        can_edit,
-                    );
+                    crop_editor(&mut cols[0], p, &settings, &mut crop, height, l, can_edit);
                 } else {
                     image_panel(
                         &mut cols[0],
