@@ -110,6 +110,7 @@ pub struct ImageXar {
     editing_quick: bool,
     preview_profile: Option<usize>,
     workspace: Workspace,
+    management_return: Option<Workspace>,
     strip_start: usize,
     manage_profile: Option<usize>,
     profile_error: String,
@@ -151,7 +152,7 @@ impl ImageXar {
             preview_requested: false, preview_due: None, zoom: None,
             selected_preset:prefs.selected_preset.clone(),
             move_original:prefs.move_original,
-            prefs, draft:OutputProfile::default(), edit_preset: None, editing_quick:false, preview_profile, workspace:Workspace::Images,strip_start:0,manage_profile:None,profile_error:String::new(),
+            prefs, draft:OutputProfile::default(), edit_preset: None, editing_quick:false, preview_profile, workspace:Workspace::Images,management_return:None,strip_start:0,manage_profile:None,profile_error:String::new(),
             preset_dialog: false, confirm_move: false,
             crop_dirty: false, confirm_reset: false,
             preferences_unsaved: false,
@@ -286,7 +287,7 @@ impl ImageXar {
         self.files.clear();self.thumbs.clear();self.thumb_receiver=None;self.thumb_next=None;
         self.selected=None;self.preview=None;self.preview_requested=false;self.preview_due=None;
         self.zoom=None;self.progress=(0,0);self.strip_start=0;self.crop_dirty=false;
-        self.confirm_move=false;self.retry_pending=false;self.workspace=Workspace::Images;
+        self.confirm_move=false;self.retry_pending=false;self.workspace=Workspace::Images;self.management_return=None;
         self.rebuild_job();self.sync_preview_selection();
         self.set_status(self.language.t("Neuer Auftrag","New job"),false);
     }
@@ -303,6 +304,7 @@ impl ImageXar {
         }
     }
     fn jump_to_output(&mut self,key:&OutputKey){
+        self.management_return=None;
         if let (Some(i),Some(profile))=(self.files.iter().position(|p|p==&key.source),self.profile_key(key.profile)){
             self.selected=Some(i);self.strip_start=i;self.preview_profile=profile;
             self.preview=None;self.workspace=Workspace::Preview;self.queue_preview();
@@ -469,6 +471,8 @@ impl ImageXar {
             }else{self.workspace=Workspace::Check;}
             return;
         }
+        // A ready job may only be checked from the final review step.
+        if self.workspace!=Workspace::Check{return;}
         let job=self.job.clone();let output=self.output.clone();let archive=self.prefs.archive.clone();let move_original=self.move_original;
         let (tx,rx)=mpsc::channel();self.receiver=Some(rx);self.findings.clear();self.progress=(0,0);
         self.preview_requested=false;self.preview_due=None;self.zoom=None;
@@ -481,13 +485,13 @@ impl ImageXar {
         });
     }
     fn continue_checked(&mut self,ctx:&egui::Context){
-        if self.busy(){return;}
+        if self.busy()||self.workspace!=Workspace::Check{return;}
         let Some(checked)=self.checked.as_ref()else{return;};
         if checked.archive().is_some(){self.confirm_move=true;self.retry_pending=false;}
         else{self.start_batch(ctx);}
     }
     fn start_batch(&mut self,ctx:&egui::Context){
-        if self.busy(){return;}
+        if self.busy()||self.workspace!=Workspace::Check{return;}
         let Some(checked)=self.checked.take()else{return;};
         let consent=if checked.archive().is_some(){ArchiveConsent::Confirmed}else{ArchiveConsent::NotRequested};
         let total=checked.outputs().len();
@@ -559,8 +563,14 @@ impl ImageXar {
                     self.checked=r.into_checked();
                     if self.checked.is_none(){
                         self.workspace=Workspace::Check;self.set_status(self.language.t("Auftrag enthält Konflikte","Job has conflicts"),true);
-                    }else if self.findings.is_empty(){self.continue_checked(ctx);}
-                    else{self.workspace=Workspace::Check;self.set_status(self.language.t("Prüfung abgeschlossen – Hinweise beachten","Check complete – review warnings"),false);}
+                    }else{
+                        // Preflight must never start conversion. Even a warning-free job
+                        // waits for a separate, explicit final conversion action.
+                        self.workspace=Workspace::Check;
+                        self.set_status(if self.findings.is_empty(){
+                            self.language.t("Geprüft – bereit zur Konvertierung","Checked – ready to convert")
+                        }else{self.language.t("Geprüft – Hinweise beachten","Checked – review warnings")},false);
+                    }
                 }
                 Ok(Event::Execution(event))=>{
                     match event{
@@ -659,7 +669,7 @@ impl ImageXar {
 
     fn library(&mut self, ui: &mut egui::Ui) {
         let l = self.language;
-        theme::section(ui, "image", l.t("Bilder", "Images"));
+        theme::heading(ui,l.t("Welche Bilder möchtest du bearbeiten?","Which images do you want to process?"));
         ui.label(RichText::new(format!("{} {}", self.files.len(), l.t("Bilder", "images"))).color(theme::MUTED))
             .on_hover_text(format!("{} {MAX_FILES}", l.t("Maximal", "Maximum")));
         ui.add_space(6.0);
@@ -746,31 +756,82 @@ impl ImageXar {
     }
     fn navigation(&mut self,ui:&mut egui::Ui){
         let l=self.language;
-        ui.horizontal(|ui|{
+        let current=self.management_return.unwrap_or(self.workspace);
+        let stage=Self::stage_index(current);
+        ui.horizontal_wrapped(|ui|{
             ui.spacing_mut().item_spacing.x=12.0;
-            for (page,label) in [
-                (Workspace::Images,l.t("Bilder","Images")),
-                (Workspace::Preview,l.t("Vorschau","Preview")),
-                (Workspace::Export,"Export"),
-                (Workspace::Profiles,l.t("Profile","Profiles")),
-                (Workspace::Folders,l.t("Ordner","Folders")),
-            ]{
-                let selected=self.workspace==page;
-                let response=ui.add(egui::Button::new(RichText::new(label).size(14.0)
-                    .color(if selected{theme::CYAN}else{theme::MUTED})).frame(false)
-                    .min_size(egui::vec2(48.0,28.0)));
-                if selected{
-                    let c=response.rect.center();
-                    ui.painter().line_segment([egui::pos2(c.x-10.0,response.rect.bottom()-1.0),
-                        egui::pos2(c.x+10.0,response.rect.bottom()-1.0)],egui::Stroke::new(2.0_f32,theme::CYAN));
+            for (i,label) in [
+                l.t("Bilder","Images"),l.t("Ausgaben","Outputs"),l.t("Zuschnitt","Crop"),
+                l.t("Prüfung","Review"),l.t("Ergebnis","Results")
+            ].into_iter().enumerate(){
+                let complete=i<stage;let selected=i==stage&&self.management_return.is_none();
+                let color=if selected{theme::CYAN}else if complete{theme::SUCCESS}else{theme::MUTED};
+                ui.label(RichText::new(format!("{}  {label}",if complete{"✓".into()}else{format!("{:02}",i+1)})).size(14.0).color(color).strong());
+                if i<4{ui.label(RichText::new("›").color(theme::BORDER));}
+            }
+        });
+        ui.horizontal_wrapped(|ui|{
+            ui.label(RichText::new(l.t("Verwaltung","Manage")).small().color(theme::MUTED));
+            for (page,label) in [(Workspace::Profiles,l.t("Profile","Profiles")),(Workspace::Folders,l.t("Speicherorte","Locations"))]{
+                if ui.add_enabled(self.editable(),egui::Button::new(label).frame(false).selected(self.workspace==page)).clicked(){
+                    self.open_management(page);
                 }
-                if response.has_focus(){
-                    ui.painter().rect_stroke(response.rect,3,egui::Stroke::new(1.0_f32,theme::MUTED),egui::StrokeKind::Inside);
-                }
-                if response.clicked(){self.workspace=page;self.zoom=None;}
             }
         });
     }
+
+    fn stage_index(page:Workspace)->usize{
+        match page{Workspace::Images=>0,Workspace::Export=>1,Workspace::Preview=>2,Workspace::Check=>3,
+            Workspace::Results=>4,Workspace::Profiles|Workspace::Folders=>0}
+    }
+    fn open_management(&mut self,page:Workspace){
+        if !self.editable()||!matches!(page,Workspace::Profiles|Workspace::Folders){return;}
+        if self.management_return.is_none(){self.management_return=Some(self.workspace);}
+        self.workspace=page;self.zoom=None;
+    }
+    fn leave_management(&mut self){
+        if let Some(page)=self.management_return.take(){self.workspace=page;}
+        else{self.workspace=Workspace::Export;}
+        self.zoom=None;
+    }
+    fn has_manual_outputs(&self)->bool{
+        self.job.active_keys().any(|key|self.job.output(key).is_some_and(|p|p.config().settings.resize==Resize::Manual))
+    }
+    fn workflow_back(&mut self){
+        if self.busy()||self.report.is_some()||self.worker_failed||self.confirm_move||self.preset_dialog||self.system_settings||self.confirm_reset{return;}
+        if self.management_return.is_some(){self.leave_management();return;}
+        if self.checked.take().is_some(){self.findings.clear();}
+        self.zoom=None;
+        self.workspace=match self.workspace{
+            Workspace::Export=>Workspace::Images,
+            Workspace::Preview=>Workspace::Export,
+            Workspace::Check=>if self.has_manual_outputs(){Workspace::Preview}else{Workspace::Export},
+            page=>page,
+        };
+        if self.workspace==Workspace::Preview{self.queue_preview();}
+    }
+    fn workflow_next(&mut self,ctx:&egui::Context){
+        if self.busy()||self.confirm_move||self.preset_dialog||self.system_settings||self.confirm_reset{return;}
+        if self.report.is_some()||self.worker_failed{self.new_job();return;}
+        if self.management_return.is_some(){self.leave_management();return;}
+        match self.workspace{
+            Workspace::Images if !self.files.is_empty()=>{self.workspace=Workspace::Export;self.sync_preview_selection();}
+            Workspace::Export if !self.files.is_empty()&&self.active_count()>0=>{
+                if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
+                else{self.workspace=Workspace::Check;self.zoom=None;}
+            }
+            Workspace::Preview=>{
+                if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
+                else if self.active_count()>0&&!self.files.is_empty(){self.workspace=Workspace::Check;self.zoom=None;}
+            }
+            Workspace::Check=>{
+                if self.checked.is_some(){self.continue_checked(ctx);}
+                else{self.request_batch(ctx);}
+            }
+            _=>{}
+        }
+    }
+
 
     fn image_strip(&mut self,ui:&mut egui::Ui){
         let l=self.language;
@@ -816,7 +877,7 @@ impl ImageXar {
         });
         if let Some(i)=pick{
             if self.selected!=Some(i){self.selected=Some(i);self.preview=None;self.queue_preview();}
-            self.workspace=Workspace::Preview;self.zoom=None;
+            self.zoom=None;
         }
     }
 
@@ -828,11 +889,24 @@ impl ImageXar {
         if self.findings.iter().any(|f|f.blocking){ui.label(RichText::new(l.t("Dateisystemprüfung fehlgeschlagen – Konflikte beheben und erneut prüfen.","Filesystem check failed – resolve conflicts and check again.")).color(theme::ERROR));}
         if total==0&&self.checked.is_none(){ui.label(l.t("Bilder importieren und Ausgabeprofile aktivieren.","Import images and activate output profiles."));}
         if self.checked.is_some(){
-            ui.horizontal(|ui|{
-                if ui.add(theme::primary(l.t("Fortfahren","Continue"))).clicked(){self.continue_checked(ctx);}
-                if ui.button(l.t("Zurück zur Vorbereitung","Back to preparation")).clicked(){self.checked=None;self.findings.clear();}
-            });
+            ui.label(RichText::new(l.t("Auftrag geprüft. Prüfe die folgende Zusammenfassung und konvertiere ausdrücklich.","Job checked. Review the summary below and explicitly convert.")).color(theme::SUCCESS));
         }
+        let can_edit=self.editable();
+        ui.add_enabled_ui(can_edit,|ui|{
+            ui.horizontal_wrapped(|ui|{
+                ui.label(l.t("Standard-Zielordner","Default destination"));
+                if ui.button(self.output.as_deref().map(display_path).unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").into())).clicked(){self.choose_output();}
+            });
+            if ui.checkbox(&mut self.move_original,l.t("Originale erst nach allen erfolgreichen Ausgaben archivieren","Archive originals only after all outputs succeed")).changed(){self.findings.clear();}
+            if self.move_original{
+                ui.horizontal_wrapped(|ui|{
+                    ui.label(l.t("Originalordner","Originals folder"));
+                    if ui.button(self.prefs.archive.as_deref().map(display_path).unwrap_or_else(||l.t("Ordner wählen …","Choose folder …").into())).clicked(){self.choose_archive();}
+                });
+            }
+        });
+        ui.label(RichText::new(if self.move_original{l.t("Archivierung erfordert eine zusätzliche Bestätigung.","Archiving requires additional consent.")}else{l.t("Originale bleiben unverändert am bisherigen Ort.","Originals remain unchanged in their current location.")}).small().color(theme::MUTED));
+        ui.add_space(8.0);
         let mut jump=None;let mut source_jump=None;let mut folders=false;let mut profile_edit=None;
         egui::ScrollArea::vertical().id_salt("job-check-scroll").show(ui,|ui|{
             for finding in &self.findings{
@@ -870,22 +944,49 @@ impl ImageXar {
                     }
                 }
             }
-            if self.checked.is_none(){
-                for key in self.job.active_keys(){
-                    let Some(r)=self.job.readiness(key,self.output.as_deref())else{continue;};
-                    if matches!(r,Readiness::Ready(_)){continue;}
-                    let name=self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default();
-                    if ui.button(format!("{} · {} · {}",filename(&key.source),name,self.readiness_text(r))).clicked(){
-                        if r==Readiness::MissingDestination{folders=true;}else{jump=Some(key.clone());}
+            theme::heading(ui,l.t("Geplante Dateien","Planned files"));
+            ui.label(RichText::new(l.t("Bestehende Dateien werden nicht überschrieben; bei Kollision wird nummeriert.","Existing files are not overwritten; collisions are numbered.")).small().color(theme::MUTED));
+            // Render a bounded visible portion even for 1,000 sources x many profiles.
+            let keys:Vec<_>=self.job.active_keys().cloned().collect();
+            for key in keys.iter().take(200){
+                let Some(p)=self.job.output(key)else{continue;};
+                let Some(r)=self.job.readiness(key,self.output.as_deref())else{continue;};
+                let name=self.profile_key(key.profile).map(|k|self.profile_name(k)).unwrap_or_default();
+                let config=p.config();
+                ui.push_id((&key.source,key.profile),|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label(RichText::new(format!("{} · {}",filename(&key.source),name)).strong());
+                        match r{
+                            Readiness::Ready(g)=>{ui.label(RichText::new(format!("{} × {} px · {}",g.output.0,g.output.1,config.settings.format.label())).small().color(theme::SUCCESS));}
+                            _=>{
+                                ui.label(RichText::new(self.readiness_text(r)).color(theme::WARNING));
+                                if can_edit&&ui.small_button(l.t("Beheben","Resolve")).clicked(){
+                                    if r==Readiness::MissingDestination{folders=true;}else{jump=Some(key.clone());}
+                                }
+                            }
+                        }
+                    });
+                    let dest=config.output.as_deref().or(self.output.as_deref());
+                    ui.label(RichText::new(format!("{} · {} · {}",resize_label(l,config.settings.resize),
+                        if config.suffix.is_empty(){l.t("Ohne Namenszusatz","No suffix")}else{&config.suffix},
+                        dest.map(display_path).unwrap_or_else(||l.t("Zielordner fehlt","Missing destination").into()))).small().color(theme::MUTED));
+                    ui.add_space(5.0);
+                });
+            }
+            if keys.len()>200{
+                ui.label(RichText::new(format!("{} / {} {}",200,keys.len(),l.t("Ausgaben angezeigt – Prüfung umfasst alle.","outputs shown – all are checked."))).color(theme::MUTED));
+                if can_edit{
+                    if let Some(key)=keys.iter().skip(200).find(|key|!matches!(self.job.readiness(key,self.output.as_deref()),Some(Readiness::Ready(_)))){
+                        if ui.button(l.t("Weitere offene Ausgabe beheben","Resolve next unprepared output")).clicked(){jump=Some(key.clone());}
                     }
                 }
             }
         });
         if self.editable(){
-            if folders{self.workspace=Workspace::Folders;}
+            if folders{self.open_management(Workspace::Folders);}
             if let Some(path)=source_jump{
                 if let Some(i)=self.files.iter().position(|p|p==&path){
-                    self.selected=Some(i);self.strip_start=i;self.preview=None;self.workspace=Workspace::Preview;self.queue_preview();
+                    self.selected=Some(i);self.strip_start=i;self.preview=None;self.workspace=Workspace::Preview;self.management_return=None;self.queue_preview();
                 }
             }
             if let Some(key)=jump{self.jump_to_output(&key);}
@@ -973,7 +1074,8 @@ impl ImageXar {
 
     fn export_menu(&mut self,ui:&mut egui::Ui){
         let l=self.language;
-        theme::heading(ui,l.t("Aktueller Auftrag","Current job"));
+        theme::heading(ui,l.t("Welche Ausgaben möchtest du erstellen?","What do you want to create?"));
+        ui.label(RichText::new(format!("{} {}",self.files.len(),l.t("Originale im Auftrag","originals in this job"))).color(theme::MUTED));
         ui.label(RichText::new(l.t("Verarbeitungsmodus","Export mode")).strong());
         let mut multi=self.prefs.multi_mode.unwrap_or(false);
         let before=multi;
@@ -1045,7 +1147,7 @@ impl ImageXar {
                     ui.label(RichText::new(label).small().color(theme::MUTED));
                     if pending>0{
                         ui.label(RichText::new(format!("{pending} {}",l.t("Zuschnitte offen","crops pending"))).color(theme::WARNING));
-                        if ui.small_button(l.t("Ausschnitt setzen","Set crop")).clicked(){
+                        if ui.small_button(l.t("Zum Zuschnitt","Go to crop")).clicked(){
                             jump=outputs.iter().find(|(_,p)|p.config().settings.resize==Resize::Manual&&!p.confirmed()).map(|(k,_)|(**k).clone());
                         }
                     }else if manual>0{
@@ -1061,15 +1163,13 @@ impl ImageXar {
         if let Some(id)=manual_profile{
             // Explicit profile-wide method change, preserving other per-output overrides.
             match self.make_profile_manual(id){
-                Ok(())=>{
-                    if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
-                },
+                Ok(())=>self.set_status(l.t("Manuelle Zuschnitte für dieses Profil vorgemerkt.","Manual crops scheduled for this profile."),false),
                 Err(e)=>self.set_status(e.to_string(),true),
             }
-        }else if let Some(key)=jump{self.jump_to_output(&key);}
-        ui.add_space(6.0);
-        if ui.checkbox(&mut self.move_original,l.t("Originale archivieren","Archive originals")).changed(){self.findings.clear();self.save_preferences();}
-        ui.add_space(6.0);
+        }else if let Some(key)=jump{
+            if self.active_count()>0&&!self.files.is_empty(){self.jump_to_output(&key);}
+        }
+        ui.add_space(10.0);
         ui.label(RichText::new(l.t("Auftragsübersicht","Job summary")).strong());
         ui.horizontal(|ui|{
             ui.label(l.t("Ausgaben je Bild","Outputs per image"));
@@ -1078,9 +1178,9 @@ impl ImageXar {
             });
         });
         ui.horizontal(|ui|{
-            ui.label(l.t("Originale","Originals"));
+            ui.label(l.t("Ausgaben insgesamt","Total outputs"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                ui.label(RichText::new(if self.move_original{l.t("Verschieben","Move")}else{l.t("Behalten","Keep")}).small().color(theme::MUTED));
+                ui.label(RichText::new(self.job.active_keys().count().to_string()).strong().color(theme::CYAN));
             });
         });
     }
@@ -1226,7 +1326,7 @@ impl ImageXar {
                 }
                 self.sync_preview_selection();self.save_preferences();self.queue_preview();close=true;
                 if apply_saved{
-                    if let Some(key)=self.next_unconfirmed_crop(){self.jump_to_output(&key);}
+                    self.set_status(l.t("Vorlage gespeichert und im Auftrag übernommen.","Template saved and applied to job."),false);
                 }else if !self.files.is_empty()&&changed_key.is_some(){
                     self.set_status(l.t("Vorlage gespeichert – aktueller Auftrag unverändert.","Template saved – current job unchanged."),false);
                 }
@@ -1250,7 +1350,7 @@ impl ImageXar {
     fn center(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let l = self.language;
         ui.horizontal(|ui| {
-            theme::section(ui, "image", l.t("Vorschau", "Preview"));
+            theme::heading(ui,l.t("Bilder und Ausschnitte vorbereiten","Prepare images and crops"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(self.selected.is_some() && self.editable(),
                     egui::Button::new(if self.preview.is_some() {
@@ -1303,7 +1403,7 @@ impl ImageXar {
         let settings=self.preview_settings().clone();
         ui.add_space(4.0);
         let space=ctx.screen_rect().height();
-        let height=(space-420.0).clamp(100.0,650.0);
+        let height=(space-390.0).clamp(110.0,1100.0);
         let format = if settings.format == Format::Png || settings.lossless && settings.format == Format::WebP {
             settings.format.label().to_owned()
         } else { format!("{}, {} %",settings.format.label(),settings.quality) };
@@ -1387,10 +1487,25 @@ impl ImageXar {
     }
 
     fn footer(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
-        let l=self.language;let busy=self.busy();
-        let (ready,total)=self.prepared_count();
+        let l=self.language;
+        let busy=self.busy();
         let modal=self.confirm_move||self.preset_dialog||self.confirm_reset||self.system_settings;
+        let (ready,total)=self.prepared_count();
         let status=if self.status.is_empty(){l.t("Lokale Verarbeitung","Local processing").to_owned()}else{self.status.clone()};
+        let (action,allowed)=if self.report.is_some()||self.worker_failed{
+            (l.t("Neuer Auftrag","New job"),true)
+        }else if self.management_return.is_some(){
+            (l.t("Zurück zum Auftrag","Return to job"),true)
+        }else{
+            match self.workspace{
+                Workspace::Images=>(l.t("Weiter zu Ausgaben","Next: outputs"),!self.files.is_empty()),
+                Workspace::Export=>(if self.next_unconfirmed_crop().is_some(){l.t("Weiter zum Zuschnitt","Next: crop")}else{l.t("Weiter zur Prüfung","Next: review")},!self.files.is_empty()&&self.active_count()>0),
+                Workspace::Preview=>(if self.next_unconfirmed_crop().is_some(){l.t("Offener Zuschnitt","Pending crop")}else{l.t("Weiter zur Prüfung","Next: review")},!self.files.is_empty()&&self.active_count()>0),
+                Workspace::Check=>if self.checked.is_some(){(l.t("Konvertieren","Convert"),true)}
+                    else{(l.t("Auftrag prüfen","Check job"),total>0&&self.thumb_receiver.is_none())},
+                _=>(l.t("Weiter","Next"),false)
+            }
+        };
         ui.horizontal(|ui|{
             let (mark,_)=ui.allocate_exact_size(egui::vec2(10.0,16.0),egui::Sense::hover());
             ui.painter().line_segment([mark.left_bottom(),mark.right_top()],egui::Stroke::new(3.0_f32,theme::CYAN));
@@ -1400,34 +1515,19 @@ impl ImageXar {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                 if self.executing{
                     if ui.button(l.t("Abbrechen","Cancel")).clicked(){self.cancel.store(true,Ordering::Relaxed);}
-                }else if self.report.is_some()||self.worker_failed{
-                    if ui.add_enabled(!busy&&!modal,theme::primary(l.t("Neuer Auftrag","New job"))).clicked(){self.new_job();}
-                }else{
-                    // One primary action guides incomplete jobs; only a ready job can start preflight.
-                    let pending_crop=self.next_unconfirmed_crop().is_some();
-                    let action=if pending_crop{l.t("Zuschnitte vorbereiten","Prepare crops")}
-                        else if ready!=total{l.t("Auftrag prüfen","Check job")}
-                        else if self.findings.iter().any(|f|f.blocking){l.t("Erneut prüfen","Check again")}
-                        else{l.t("Konvertieren","Convert")};
-                    if ui.add_enabled(!busy&&!modal&&!self.locked()&&self.thumb_receiver.is_none()&&total>0,
-                        theme::primary(action)).clicked(){self.request_batch(ctx);}
-                }
-                if self.workspace!=Workspace::Results&&ui.add(egui::Button::new(l.t("Ergebnisse","Results")).frame(false)).clicked(){self.workspace=Workspace::Results;self.zoom=None;}
-                if self.report.is_none()&&!self.worker_failed&&!self.executing&&ui.add(egui::Button::new(RichText::new(format!("{ready}/{total}")).color(if total>0&&ready==total&&!self.findings.iter().any(|f|f.blocking){theme::SUCCESS}else{theme::WARNING})).frame(false))
-                    .on_hover_text(l.t("Vorbereitete Ausgaben · Auftragsprüfung","Prepared outputs · Job check")).clicked(){
-                    self.workspace=Workspace::Check;self.zoom=None;
+                }else if ui.add_enabled(allowed&&!busy&&!modal,theme::primary(action)).clicked(){self.workflow_next(ctx);}
+                if self.management_return.is_none()&&!matches!(self.workspace,Workspace::Images|Workspace::Results)
+                    &&ui.add_enabled(!busy&&!modal,egui::Button::new(l.t("Zurück","Back")).frame(false)).clicked(){self.workflow_back();}
+                if total>0&&self.report.is_none()&&!self.executing{
+                    ui.label(RichText::new(format!("{ready}/{total}")).color(if ready==total&&!self.findings.iter().any(|f|f.blocking){theme::SUCCESS}else{theme::MUTED})).on_hover_text(l.t("Vorbereitete Ausgaben","Prepared outputs"));
                 }
                 if busy{ui.spinner();}
-                let width=ui.available_width().max(0.0);
-                if width>25.0&&self.workspace!=Workspace::Results{
-                    ui.add_sized([width,25.0],egui::Label::new(RichText::new(&status)
-                        .small().color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
-                }
             });
         });
         if self.executing&&self.progress.1>0{
-            ui.add(egui::ProgressBar::new(self.progress.0 as f32/self.progress.1 as f32)
-                .text(format!("{} / {}",self.progress.0,self.progress.1)));
+            ui.add(egui::ProgressBar::new(self.progress.0 as f32/self.progress.1 as f32).text(format!("{} / {}",self.progress.0,self.progress.1)));
+        }else if self.workspace!=Workspace::Results{
+            ui.add(egui::Label::new(RichText::new(&status).small().color(if self.status_error{theme::ERROR}else{theme::MUTED})).truncate()).on_hover_text(&status);
         }
     }
 
@@ -1610,12 +1710,15 @@ impl eframe::App for ImageXar {
                     else { paths.push(path); }
                 }
                 self.add_files(paths);
+                self.workspace=Workspace::Images;self.management_return=None;self.zoom=None;
             }
         }
         chrome::show(ctx,"ImageXar",env!("CARGO_PKG_VERSION"),self.language==Language::German);
         egui::TopBottomPanel::top("seamless-navigation").show_separator_line(false).frame(theme::seamless(12,2)).show(ctx,|ui|self.navigation(ui));
         egui::TopBottomPanel::bottom("footer").show_separator_line(false).frame(theme::seamless(12,8)).show(ctx,|ui|self.footer(ui,ctx));
-        egui::TopBottomPanel::bottom("image-strip").show_separator_line(false).frame(theme::seamless(12,4)).show(ctx,|ui|self.image_strip(ui));
+        if self.workspace==Workspace::Preview{
+            egui::TopBottomPanel::bottom("image-strip").show_separator_line(false).frame(theme::seamless(12,4)).show(ctx,|ui|self.image_strip(ui));
+        }
         egui::CentralPanel::default().frame(theme::seamless(16,8)).show(ctx,|ui|{
             match self.workspace{
                 Workspace::Images=>self.library(ui),
@@ -1625,7 +1728,7 @@ impl eframe::App for ImageXar {
                     egui::ScrollArea::vertical().id_salt(("workspace-settings",self.workspace as u8)).auto_shrink([false,false]).show(ui,|ui|{
                         ui.add_enabled_ui(self.editable(),|ui|{
                             // Keep individual controls comfortable instead of stretching them across an ultrawide display.
-                            ui.set_max_width(740.0);
+                            ui.set_max_width(1080.0);
                             match self.workspace{
                                 Workspace::Export=>self.export_menu(ui),
                                 Workspace::Profiles=>self.profiles_menu(ui),
@@ -1716,7 +1819,7 @@ impl eframe::App for ImageXar {
             if reset {
                 match Preferences::remove_local(){
                     Ok(())=>{
-                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.prefs.initialize_export_mode();self.output=None;self.move_original=false;self.preview_profile=None;self.manage_profile=None;self.workspace=Workspace::Images;self.strip_start=0;self.thumbs.clear();self.thumb_receiver=None;
+                        self.prefs=Preferences::default();self.prefs.profiles_migrated=true;self.prefs.initialize_export_mode();self.output=None;self.move_original=false;self.preview_profile=None;self.manage_profile=None;self.workspace=Workspace::Images;self.management_return=None;self.strip_start=0;self.thumbs.clear();self.thumb_receiver=None;
                         self.language=Language::German;
                         self.settings=Settings::default();self.recursive=false;self.selected_preset=None;self.rebuild_job();
                         self.preferences_unsaved=false;
@@ -1729,7 +1832,7 @@ impl eframe::App for ImageXar {
             }
             if modal.should_close(){self.confirm_reset=false;}
         }
-        if self.preview_requested && self.editable() && self.thumb_receiver.is_none() {
+        if self.workspace==Workspace::Preview && self.preview_requested && self.editable() && self.thumb_receiver.is_none() {
             if self.selected.is_none(){
                 self.preview_requested=false;
                 self.preview_due=None;
@@ -1744,7 +1847,7 @@ impl eframe::App for ImageXar {
             && self.conversion_preferences_changed(){
             self.save_preferences();
         }
-        if !self.preview_requested||self.preview_due.is_some_and(|due|due>Instant::now()){self.start_thumbnail(ctx);}
+        if self.workspace!=Workspace::Preview||!self.preview_requested||self.preview_due.is_some_and(|due|due>Instant::now()){self.start_thumbnail(ctx);}
         if let (Some(output),Some(preview))=(self.zoom,self.preview.as_ref()) {
             let mut open=true;
             let texture=if output {preview.output.as_ref()}else{Some(&preview.original)};
@@ -1867,6 +1970,76 @@ mod seamless_integration_tests{
         assert!(!app.job.output(&key).unwrap().confirmed());
         assert_eq!(app.prefs.profiles[0].settings.quality,90);
         assert_eq!(app.prepared_count(),(0,2));
+    }
+
+    #[test]
+    fn workflow_requires_images_then_outputs_then_each_manual_crop(){
+        let mut app=configured();let ctx=egui::Context::default();
+        assert_eq!(app.workspace,Workspace::Images);
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Export);
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Preview);
+        let first=app.current_key().unwrap();
+        app.workflow_next(&ctx);assert_eq!(app.current_key(),Some(first.clone()));
+        app.job.confirm_crop(&first).unwrap();
+        app.workflow_next(&ctx);
+        let second=app.current_key().unwrap();assert_ne!(first,second);
+        assert!(app.receiver.is_none()&&app.checked.is_none());
+        app.job.confirm_crop(&second).unwrap();
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Check);
+        assert!(app.receiver.is_none()&&app.checked.is_none());
+        app.workflow_back();assert_eq!(app.workspace,Workspace::Preview);
+        assert_eq!(app.prepared_count(),(2,2));
+    }
+
+    #[test]
+    fn workflow_skips_crop_for_automatic_outputs_and_management_returns(){
+        let mut app=configured();let ctx=egui::Context::default();
+        for key in app.job.active_keys().cloned().collect::<Vec<_>>(){
+            app.change_output_resize(&key,Resize::Crop).unwrap();
+        }
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Export);
+        app.open_management(Workspace::Profiles);
+        assert_eq!(app.workspace,Workspace::Profiles);
+        app.open_management(Workspace::Folders);
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Export);
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Check);
+        app.workflow_back();assert_eq!(app.workspace,Workspace::Export);
+        assert!(app.receiver.is_none());
+    }
+
+    #[test]
+    fn ready_job_cannot_start_preflight_from_earlier_steps(){
+        let mut app=configured();let ctx=egui::Context::default();
+        for key in app.job.active_keys().cloned().collect::<Vec<_>>(){app.job.confirm_crop(&key).unwrap();}
+        for page in [Workspace::Images,Workspace::Export,Workspace::Preview,Workspace::Profiles,Workspace::Folders]{
+            app.workspace=page;app.request_batch(&ctx);assert!(app.receiver.is_none());
+        }
+    }
+
+    #[test]
+    fn warning_free_preflight_waits_for_explicit_conversion_and_back_discards_snapshot(){
+        let root=std::env::temp_dir().join(format!("imagexar-review-test-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let src=root.join("source.png");let dest=root.join("out");fs::create_dir(&dest).unwrap();
+        image::DynamicImage::new_rgb8(40,30).save(&src).unwrap();
+        let mut prefs=Preferences::default();prefs.settings.resize=Resize::Original;
+        prefs.profiles_migrated=true;prefs.multi_mode=Some(false);prefs.single_profile=None;
+        let mut app=ImageXar::from_preferences(prefs,String::new());
+        app.files.push(src.clone());app.selected=Some(0);app.output=Some(dest.clone());app.move_original=false;
+        app.job.set_source(src.clone(),Some(SourceStamp::inspect(&src).unwrap()));
+        let report=preflight::check(&app.job,Some(&dest),ArchiveRequest::Disabled);
+        assert!(report.checked().is_some());
+        let (tx,rx)=mpsc::channel();app.receiver=Some(rx);
+        tx.send(Event::Checked(report)).ok().unwrap();
+        let ctx=egui::Context::default();app.poll(&ctx);
+        assert_eq!(app.workspace,Workspace::Check);assert!(app.checked.is_some());
+        assert!(!app.executing&&app.receiver.is_none());assert!(fs::read_dir(&dest).unwrap().next().is_none());
+        app.workflow_back();assert!(app.checked.is_none());assert_eq!(app.workspace,Workspace::Export);
+        assert!(src.exists());
     }
 
 }
