@@ -15,3 +15,11 @@ Do not merge or publish solely on the basis of this document.
 ## Verification run registered
 
 [Windows run 49531705715](https://github.com/RendoXar/ImageXar/actions/runs/49531705715) checks source commit `54b57bd00cfee5b3ee8a0ed83917ba473348eb0c`. The trigger was removed after registration in `159e778f1551e2fbbf0d0283b09bdcd6dceee739`. Formatting and Clippy are diagnostic steps; their findings must be reviewed separately even if the build succeeds. The run was still in progress when recorded. No native UI acceptance or successful new test run is claimed.
+
+## First quality-run result
+
+Run 49531705715: 45 library + 25 application tests passed (70 total), including encoder equivalence; release build passed without compiler warnings. Both diagnostic gates returned exit code 1: Rustfmt found differences in 13 files; Clippy -D warnings reported five production-code findings and two test-fixture findings. The workflow runner's Node.js action-version deprecation warning is separate from Rust compilation. Artifact 16875451634 contains the exact resolved Cargo.lock (104140 bytes, SHA-256 `74e8a9c0af598849ebf9ea606999da549bdc1f09a128f2a6d5a3af7560d5aa6f`; git blob SHA `deb6216910d7e18ffa1309fd7b38eb5ca883cca9`). Rust 1.100.1 (20ddd0171). The lockfile is not yet committed.
+
+## Second quality pass
+
+Apply Rustfmt's exact logged changes to 12 files (every reported file except updater.rs), checking each original hunk against the source before applying. Preserve updater.rs byte-for-byte, including existing formatting. Resolve the seven Clippy findings without suppressing lints: assignment spacing, nested retry UI condition, worker polling loop, redundant closure, pass preview as one cohesive argument, and two test initializers. This pass requires a fresh build. The one-off verification downloads the previous lockfile, checks its SHA-256, uses the same Rust release, and emits the non-sensitive generated lockfile text for exact transfer to the repository. No routine, release or change to the permanent release workflow in this pass. Native UI acceptance remains outstanding.

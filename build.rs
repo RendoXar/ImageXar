@@ -6,6 +6,8 @@ fn main() {
         resource.set("ProductName", "ImageXar");
         resource.set("FileDescription", "ImageXar - Local image conversion");
         resource.set("CompanyName", "RendoXar");
-        resource.compile().expect("Failed to embed ImageXar Windows resources");
+        resource
+            .compile()
+            .expect("Failed to embed ImageXar Windows resources");
     }
 }

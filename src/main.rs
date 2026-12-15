@@ -1,12 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
-mod updater;
 mod chrome;
 mod theme;
+mod updater;
 
 fn main() -> eframe::Result<()> {
-    if updater::helper_mode(){return Ok(());}
+    if updater::helper_mode() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_decorations(false)
@@ -15,8 +17,12 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
     };
-    eframe::run_native("ImageXar", options, Box::new(|cc| {
-        theme::apply(&cc.egui_ctx);
-        Ok(Box::new(app::ImageXar::default()))
-    }))
+    eframe::run_native(
+        "ImageXar",
+        options,
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(app::ImageXar::default()))
+        }),
+    )
 }
