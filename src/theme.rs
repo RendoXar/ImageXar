@@ -182,10 +182,4 @@ pub fn symbol(p: &egui::Painter, r: egui::Rect, name: &str, color: Color32) {
     }
 }
 
-pub fn section(ui: &mut egui::Ui, name: &str, text: &str) {
-    ui.horizontal(|ui| {
-        let (r,_) = ui.allocate_exact_size(egui::vec2(22.0,22.0),egui::Sense::hover());
-        symbol(ui.painter(),r,name,TITLE);
-        heading(ui,text);
-    });
-}
+
