@@ -23,3 +23,5 @@ Run 49531705715: 45 library + 25 application tests passed (70 total), including 
 ## Second quality pass
 
 Apply Rustfmt's exact logged changes to 12 files (every reported file except updater.rs), checking each original hunk against the source before applying. Preserve updater.rs byte-for-byte, including existing formatting. Resolve the seven Clippy findings without suppressing lints: assignment spacing, nested retry UI condition, worker polling loop, redundant closure, pass preview as one cohesive argument, and two test initializers. This pass requires a fresh build. The one-off verification downloads the previous lockfile, checks its SHA-256, uses the same Rust release, and emits the non-sensitive generated lockfile text for exact transfer to the repository. No routine, release or change to the permanent release workflow in this pass. Native UI acceptance remains outstanding.
+
+Second [Windows verification run 49533657227](https://github.com/RendoXar/ImageXar/actions/runs/49533657227), source `d2a984a411cd15c9878d41661a18ab2c270b26bc`, registered and trigger removed in `8f25fdd0ff57157ffae2f63b618dd46391ed3df4`. Results pending; no merge or release.
