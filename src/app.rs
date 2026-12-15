@@ -2040,4 +2040,113 @@ mod seamless_integration_tests{
         assert!(src.exists());
     }
 
+    #[test]
+    fn guided_job_exports_two_originals_three_profiles_only_after_review(){
+        let root=std::env::temp_dir().join(format!("imagexar-guided-e2e-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(root.clone());
+        let dest=root.join("out");fs::create_dir(&dest).unwrap();
+        let mut prefs=Preferences::default();
+        prefs.quick_disabled=true;prefs.multi_mode=Some(true);prefs.profiles_migrated=true;
+        for (name,w,h,resize,suffix) in [("Card",16,9,Resize::Manual,"-card"),("Cover",12,18,Resize::Manual,"-cover"),("News",32,24,Resize::Fit,"-news")]{
+            prefs.profiles.push(OutputProfile{name:name.into(),enabled:true,suffix:suffix.into(),
+                settings:Settings{width:w,height:h,resize,format:Format::Png,upscale:false,..Default::default()},..Default::default()});
+        }
+        let mut app=ImageXar::from_preferences(prefs,String::new());
+        app.output=Some(dest.clone());app.move_original=false;
+        let mut originals=HashMap::new();
+        for (n,w,h) in [(0u32,80u32,60u32),(1,64,96)]{
+            let path=root.join(format!("source{n}.png"));
+            let img=image::RgbaImage::from_fn(w,h,|x,y|image::Rgba([(x*3+n*41) as u8,(y*5+n*17) as u8,(x+y) as u8,255]));
+            img.save(&path).unwrap();
+            originals.insert(path.clone(),fs::read(&path).unwrap());
+            app.job.set_source(path.clone(),Some(SourceStamp::inspect(&path).unwrap()));
+            app.files.push(path);
+        }
+        app.selected=Some(0);
+        let occupied=dest.join("source0-card.png");fs::write(&occupied,b"never overwrite").unwrap();
+        let ctx=egui::Context::default();
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Export);
+        app.workflow_next(&ctx);assert_eq!(app.workspace,Workspace::Preview);
+        let mut completed=0;
+        while let Some(key)=app.next_unconfirmed_crop(){
+            assert_eq!(app.current_key(),Some(key.clone()));
+            app.job.set_crop(&key,CropSelection{x:0.35+completed as f32*0.07,y:0.5,scale:0.8}).unwrap();
+            app.job.confirm_crop(&key).unwrap();
+            completed+=1;app.workflow_next(&ctx);
+        }
+        assert_eq!(completed,4);assert_eq!(app.prepared_count(),(6,6));
+        assert_eq!(app.workspace,Workspace::Check);
+        assert!(app.receiver.is_none()&&app.checked.is_none());
+        let drain=|app:&mut ImageXar|{
+            let deadline=Instant::now()+Duration::from_secs(30);
+            while app.receiver.is_some(){
+                app.poll(&ctx);
+                assert!(Instant::now()<deadline,"worker did not finish");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        app.workflow_next(&ctx);drain(&mut app);
+        assert!(app.checked.is_some()&&!app.executing);
+        assert_eq!(fs::read_dir(&dest).unwrap().count(),1);
+        assert!(app.findings.iter().any(|f|f.code==Code::NameCollision));
+        app.workflow_next(&ctx);drain(&mut app);
+        assert_eq!(app.workspace,Workspace::Results);
+        let report=app.report.as_ref().unwrap();
+        assert_eq!(report.progress.successful,6);assert_eq!(report.progress.failed,0);
+        assert_eq!(report.sources.len(),2);
+        for source in &report.sources{
+            assert_eq!(fs::read(&source.source).unwrap(),originals[&source.source]);
+            let original=image::load_from_memory(&originals[&source.source]).unwrap();
+            assert_eq!(source.outputs.len(),3);
+            for output in &source.outputs{
+                let OutputState::Succeeded(receipt)=&output.state else{panic!("output not successful")};
+                let expected=processing::transform_with_crop(&original,&output.config.settings,output.config.crop).unwrap();
+                let actual=image::open(&receipt.path).unwrap();
+                assert_eq!(actual.to_rgba8(),expected.to_rgba8());
+            }
+        }
+        assert_eq!(fs::read(&occupied).unwrap(),b"never overwrite");
+        assert_eq!(fs::read_dir(&dest).unwrap().count(),7);
+    }
+
+    #[test]
+    fn guided_workspaces_render_headless_at_compact_standard_and_wide_sizes(){
+        for language in [Language::German,Language::English]{
+            let mut app=configured();app.language=language;
+            let ctx=egui::Context::default();theme::apply(&ctx);
+            for (w,h) in [(760.0,560.0),(1120.0,760.0),(1920.0,1080.0)]{
+                for workspace in [Workspace::Images,Workspace::Export,Workspace::Preview,Workspace::Check,Workspace::Profiles,Workspace::Folders,Workspace::Results]{
+                    app.workspace=workspace;
+                    app.management_return=if matches!(workspace,Workspace::Profiles|Workspace::Folders){Some(Workspace::Export)}else{None};
+                    let frame=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(w,h))),..Default::default()},|ctx|{
+                        egui::TopBottomPanel::top("test-nav").show(ctx,|ui|app.navigation(ui));
+                        egui::TopBottomPanel::bottom("test-footer").show(ctx,|ui|app.footer(ui,ctx));
+                        if workspace==Workspace::Preview{
+                            egui::TopBottomPanel::bottom("test-strip").show(ctx,|ui|app.image_strip(ui));
+                        }
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            egui::ScrollArea::vertical().show(ui,|ui|{
+                                match workspace{
+                                    Workspace::Images=>app.library(ui),
+                                    Workspace::Export=>app.export_menu(ui),
+                                    Workspace::Preview=>app.center(ui,ctx),
+                                    Workspace::Check=>app.check_workspace(ui),
+                                    Workspace::Profiles=>app.profiles_menu(ui),
+                                    Workspace::Folders=>app.folders_menu(ui),
+                                    Workspace::Results=>app.results_workspace(ui,ctx),
+                                }
+                            });
+                        });
+                    });
+                    assert!(!frame.shapes.is_empty());
+                    assert!(!ctx.tessellate(frame.shapes,frame.pixels_per_point).is_empty());
+                }
+            }
+        }
+    }
+
 }
