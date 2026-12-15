@@ -1,0 +1,51 @@
+name: ImageXar final quality check (one-off 4)
+on:
+  push:
+    branches: ['quality/0.7.0-final']
+    paths: ['.github/workflows/final-quality-check.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+          rustup override set 1.100.1
+          rustc --version
+          cargo --version
+      - name: Verify committed lockfile
+        id: lock
+        shell: pwsh
+        run: |
+          $expected = 'deb6216910d7e18ffa1309fd7b38eb5ca883cca9'
+          $committed = git rev-parse HEAD:Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve committed lockfile' }
+          $working = git hash-object --no-filters Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot hash checked-out lockfile' }
+          $sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Expected blob: $expected; committed: $committed; working: $working; SHA-256: $sha256"
+          git ls-files --eol -- Cargo.lock
+          if ($committed -ne $expected -or $working -ne $expected) { throw 'Lockfile blob mismatch' }
+      - name: Formatting check (excluding unchanged updater)
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: rustfmt --edition 2021 --config skip_children=true --check build.rs src/app.rs src/app/output_views.rs src/chrome.rs src/execution.rs src/job.rs src/lib.rs src/main.rs src/preferences.rs src/preflight.rs src/processing.rs src/theme.rs
+      - name: Strict Clippy check
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test core functions
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: cargo test --locked
+      - name: Build Windows executable
+        if: ${{ !cancelled() && steps.lock.outcome == 'success' }}
+        run: cargo build --locked --release
+      - name: Upload portable quality build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImageXar-quality-Windows-x64
+          path: target/release/imagexar.exe
+          if-no-files-found: error
+          retention-days: 7
