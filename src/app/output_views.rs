@@ -155,8 +155,7 @@ impl ImageXar {
             ui.label(RichText::new(l.t("Maße zeigen die tatsächliche Ausgabe. Einpassen nutzt Zielmaße als Obergrenze.","Dimensions show the actual output. Fit uses target dimensions as an upper limit.")).small().color(theme::MUTED));
             // Bounded paging lets the user inspect every planned output.
             const PAGE:usize=50;
-            let keys:Vec<_>=self.job.active_keys().cloned().collect();
-            let last=keys.len().saturating_sub(1)/PAGE;
+            let last=self.job.active_keys().count().saturating_sub(1)/PAGE;
             self.review_page=self.review_page.min(last);
             if last>0{
                 ui.horizontal(|ui|{
@@ -166,7 +165,7 @@ impl ImageXar {
                 });
             }
             let mut last_source:Option<&Path>=None;
-            for key in keys.iter().skip(self.review_page*PAGE).take(PAGE){
+            for key in self.job.active_keys().skip(self.review_page*PAGE).take(PAGE){
                 let Some(p)=self.job.output(key)else{continue;};
                 if last_source!=Some(key.source.as_path()){
                     ui.add_space(4.0);
@@ -217,7 +216,7 @@ impl ImageXar {
                 });
             }
             if last>0&&can_edit{
-                if let Some((index,_))=keys.iter().enumerate().find(|(_,key)|!matches!(self.job.readiness(key,self.output.as_deref()),Some(Readiness::Ready(_)))){
+                if let Some((index,_))=self.job.active_keys().enumerate().find(|(_,key)|!matches!(self.job.readiness(key,self.output.as_deref()),Some(Readiness::Ready(_)))){
                     if ui.button(l.t("Zur ersten offenen Ausgabe","Show first unprepared output")).clicked(){self.review_page=index/PAGE;}
                 }
             }

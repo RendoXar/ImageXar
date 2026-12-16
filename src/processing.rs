@@ -7,6 +7,7 @@ use image::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     error::Error,
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -302,23 +303,34 @@ pub fn transform_with_crop(
     s: &Settings,
     crop: CropSelection,
 ) -> Result<DynamicImage> {
+    Ok(transform_pixels(source, s, crop)?.into_owned())
+}
+
+// Borrow unchanged pixels for encoding; retain the owned public transform API.
+fn transform_pixels<'a>(
+    source: &'a DynamicImage,
+    s: &Settings,
+    crop: CropSelection,
+) -> Result<Cow<'a, DynamicImage>> {
     let g = plan_geometry(source.width(), source.height(), s, crop)?;
     let filter = FilterType::Lanczos3;
     let fitted = || {
         if g.fitted == (source.width(), source.height()) {
-            source.clone()
+            Cow::Borrowed(source)
         } else {
-            source.resize_exact(g.fitted.0, g.fitted.1, filter)
+            Cow::Owned(source.resize_exact(g.fitted.0, g.fitted.1, filter))
         }
     };
     match s.resize {
-        Resize::Original => Ok(source.clone()),
+        Resize::Original => Ok(Cow::Borrowed(source)),
         Resize::Fit => Ok(fitted()),
         Resize::Crop | Resize::Manual => {
             let (x, y, w, h) = g.crop.ok_or("Missing manual geometry")?;
-            Ok(source
-                .crop_imm(x, y, w, h)
-                .resize_exact(g.output.0, g.output.1, filter))
+            Ok(Cow::Owned(
+                source
+                    .crop_imm(x, y, w, h)
+                    .resize_exact(g.output.0, g.output.1, filter),
+            ))
         }
         Resize::Pad => {
             let image = fitted();
@@ -326,10 +338,32 @@ pub fn transform_with_crop(
             let mut canvas = RgbaImage::from_pixel(g.output.0, g.output.1, Rgba([r, gc, b, 255]));
             let x = i64::from((g.output.0 - g.fitted.0) / 2);
             let y = i64::from((g.output.1 - g.fitted.1) / 2);
-            imageops::overlay(&mut canvas, &image.to_rgba8(), x, y);
-            Ok(DynamicImage::ImageRgba8(canvas))
+            if let Some(pixels) = image.as_rgba8() {
+                imageops::overlay(&mut canvas, pixels, x, y);
+            } else {
+                let pixels = match image {
+                    Cow::Borrowed(image) => image.to_rgba8(),
+                    Cow::Owned(image) => image.into_rgba8(),
+                };
+                imageops::overlay(&mut canvas, &pixels, x, y);
+            }
+            Ok(Cow::Owned(DynamicImage::ImageRgba8(canvas)))
         }
     }
+}
+
+pub type EncodedImage = (Vec<u8>, (u32, u32));
+
+/// Encode the transformed pixels and release any temporary raster before returning.
+pub fn encode_transformed(
+    source: &DynamicImage,
+    s: &Settings,
+    crop: CropSelection,
+) -> Result<EncodedImage> {
+    let transformed = transform_pixels(source, s, crop)?;
+    let dimensions = (transformed.width(), transformed.height());
+    let bytes = encode(&transformed, s)?;
+    Ok((bytes, dimensions))
 }
 
 /// Read a bounded snapshot and identify exactly the bytes whose dimensions were decoded.
@@ -364,6 +398,17 @@ pub fn encode(image: &DynamicImage, s: &Settings) -> Result<Vec<u8>> {
     dimensions_ok(w, h)?;
     if !(1..=100).contains(&s.quality) {
         return Err("Quality must be 1–100.".into());
+    }
+    // Opaque RGB8 already matches the JPEG encoder's input.
+    if let (Format::Jpeg, Some(rgb)) = (s.format, image.as_rgb8()) {
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, s.quality).encode(
+            rgb.as_raw(),
+            w,
+            h,
+            ExtendedColorType::Rgb8,
+        )?;
+        return Ok(bytes);
     }
     // Pixel-only encoders: no source EXIF, XMP or ICC payload is copied.
     // Borrow existing RGBA pixels instead of allocating a second full-size image.
@@ -467,8 +512,8 @@ fn convert_with_crop(
     crop: CropSelection,
 ) -> Result<PathBuf> {
     let (source, _) = load(path)?;
-    let image = transform_with_crop(&source, s, crop)?;
-    let bytes = encode(&image, s)?;
+    let (bytes, _) = encode_transformed(&source, s, crop)?;
+    drop(source);
     write_new(path, output, s.format.extension(), &bytes)
 }
 
@@ -535,8 +580,8 @@ pub fn export_with_crop(
     // Export exactly the same bytes that will be archived, not a second read of the path.
     let reader = ImageReader::new(std::io::Cursor::new(&original)).with_guessed_format()?;
     let source = decode(reader)?;
-    let transformed = transform_with_crop(&source, s, crop)?;
-    let bytes = encode(&transformed, s)?;
+    let (bytes, dimensions) = encode_transformed(&source, s, crop)?;
+    drop(source);
     let dest = write_new(path, &output, s.format.extension(), &bytes)?;
     let mut result = Export {
         output: dest,
@@ -548,9 +593,10 @@ pub fn export_with_crop(
             return Err("Export verification failed. Original retained.".into());
         }
         let decoded = image::load_from_memory(&bytes)?;
-        if (decoded.width(), decoded.height()) != (transformed.width(), transformed.height()) {
+        if (decoded.width(), decoded.height()) != dimensions {
             return Err("Export dimensions did not verify. Original retained.".into());
         }
+        drop(decoded);
         if fs::read(path)? != original {
             return Err("Source changed during export. Original retained.".into());
         }
@@ -790,14 +836,12 @@ fn export_many_impl(
         notify(ExportProgress::Started(index));
         let output = (|| -> Result<OutputReceipt> {
             let dir = resolve(job)?;
-            let transformed = transform_with_crop(&source, &job.settings, job.crop)?;
-            let bytes = encode(&transformed, &job.settings)?;
+            let (bytes, dimensions) = encode_transformed(&source, &job.settings, job.crop)?;
             let decoded = image::load_from_memory(&bytes)?;
-            if (decoded.width(), decoded.height()) != (transformed.width(), transformed.height()) {
+            if (decoded.width(), decoded.height()) != dimensions {
                 return Err("Export dimensions did not verify.".into());
             }
             drop(decoded);
-            drop(transformed);
             let mut stem = path
                 .file_stem()
                 .unwrap_or_else(|| std::ffi::OsStr::new("image"))
@@ -834,6 +878,7 @@ fn export_many_impl(
             }
         }
     }
+    drop(source);
     result.cancelled |= cancel();
     if let Some(archive) = archive {
         if !result.cancelled
@@ -1309,6 +1354,29 @@ mod tests {
             plan_geometry(2400, 1800, &denied, CropSelection::default()),
             Err(GeometryError::UpscalingRequired)
         );
+    }
+
+    #[test]
+    fn unchanged_transforms_borrow_source_pixels() {
+        let source = DynamicImage::new_rgb8(40, 20);
+        for resize in [Resize::Original, Resize::Fit] {
+            let settings = Settings {
+                resize,
+                width: 40,
+                height: 20,
+                format: Format::Jpeg,
+                ..Settings::default()
+            };
+            let crop = CropSelection::default();
+            let transformed = transform_pixels(&source, &settings, crop).unwrap();
+            match transformed {
+                Cow::Borrowed(image) => assert!(std::ptr::eq(image, &source)),
+                Cow::Owned(_) => panic!("Unchanged image was copied"),
+            }
+            let (bytes, dimensions) = encode_transformed(&source, &settings, crop).unwrap();
+            assert_eq!(dimensions, (40, 20));
+            assert_eq!(bytes, encode(&source, &settings).unwrap());
+        }
     }
 
     #[test]

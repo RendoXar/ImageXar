@@ -118,6 +118,7 @@ pub struct ImageXar {
     temporary: Option<TemporaryEdit>,
     thumbs: HashMap<PathBuf, Option<Thumb>>,
     thumb_receiver: Option<ThumbReceiver>,
+    discard_thumbnail: bool,
     thumb_next: Option<PathBuf>,
     preview_requested: bool,
     preview_due: Option<Instant>,
@@ -193,6 +194,7 @@ impl ImageXar {
             temporary: None,
             thumbs: HashMap::new(),
             thumb_receiver: None,
+            discard_thumbnail: false,
             thumb_next: None,
             preview_requested: false,
             preview_due: None,
@@ -271,9 +273,12 @@ fn make_preview(
     crop: CropSelection,
 ) -> processing::Result<PreviewData> {
     let (source, input_bytes, digest) = processing::load_identified(path)?;
+    let original_size = (source.width(), source.height());
+    let encoded = processing::encode_transformed(&source, settings, crop);
+    let original = preview_image(&source);
+    drop(source);
     let output = (|| -> processing::Result<_> {
-        let transformed = processing::transform_with_crop(&source, settings, crop)?;
-        let encoded = processing::encode(&transformed, settings)?;
+        let (encoded, _) = encoded?;
         let output = image::load_from_memory(&encoded)?;
         Ok((
             preview_image(&output),
@@ -283,12 +288,12 @@ fn make_preview(
     })();
     Ok(PreviewData {
         stamp: SourceStamp {
-            dimensions: (source.width(), source.height()),
+            dimensions: original_size,
             digest,
         },
-        original: preview_image(&source),
+        original,
         output,
-        original_size: (source.width(), source.height()),
+        original_size,
         input_bytes,
     })
 }
@@ -453,7 +458,7 @@ impl ImageXar {
         self.preset_dialog = false;
         self.files.clear();
         self.thumbs.clear();
-        self.thumb_receiver = None;
+        self.discard_thumbnail = self.thumb_receiver.is_some();
         self.thumb_next = None;
         self.selected = None;
         self.preview = None;
@@ -541,6 +546,7 @@ impl ImageXar {
     }
 
     fn add_files(&mut self, paths: Vec<PathBuf>) {
+        let mut known: std::collections::HashSet<_> = self.files.iter().cloned().collect();
         let mut count = 0;
         for path in paths {
             if self.files.len() >= MAX_FILES {
@@ -552,7 +558,7 @@ impl ImageXar {
                 continue;
             }
             let path = path.canonicalize().unwrap_or(path);
-            if !self.files.contains(&path) {
+            if known.insert(path.clone()) {
                 self.job.set_source(path.clone(), None);
                 self.files.push(path);
                 count += 1;
@@ -576,6 +582,7 @@ impl ImageXar {
         if let Some(i) = self.selected {
             let removed = self.files.remove(i);
             self.thumbs.remove(&removed);
+            self.discard_thumbnail = self.thumb_receiver.is_some();
             self.job.remove_source(&removed);
             self.findings.clear();
             self.crop_dirty = false;
@@ -1083,6 +1090,8 @@ impl ImageXar {
                             self.preview = None;
                             self.zoom = None;
                             self.preview_requested = false;
+                            self.results.clear();
+                            self.thumbs.clear();
                             self.report = Some(report);
                         }
                         Err(e) => {
@@ -1119,7 +1128,8 @@ impl ImageXar {
         match rx.try_recv() {
             Ok((path, data)) => {
                 self.thumb_receiver = None;
-                if self.files.contains(&path) && !self.locked() {
+                let discarded = std::mem::take(&mut self.discard_thumbnail);
+                if !discarded && self.files.contains(&path) && !self.locked() {
                     let stamp = data.as_ref().map(|d| d.stamp);
                     let old = self.job.source_stamp(&path);
                     self.job.set_source(path.clone(), stamp);
@@ -1144,6 +1154,7 @@ impl ImageXar {
             }
             Err(TryRecvError::Disconnected) => {
                 self.thumb_receiver = None;
+                self.discard_thumbnail = false;
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -1169,6 +1180,7 @@ impl ImageXar {
         };
         let (tx, rx) = mpsc::channel();
         self.thumb_receiver = Some(rx);
+        self.discard_thumbnail = false;
         let ctx = ctx.clone();
         thread::spawn(move || {
             let data = processing::load_identified(&path)
@@ -1289,13 +1301,11 @@ impl ImageXar {
                     )
                     .clicked()
                 {
-                    for path in &self.files {
-                        self.job.remove_source(path);
-                    }
+                    self.job.clear_sources();
                     self.files.clear();
                     self.strip_start = 0;
                     self.thumbs.clear();
-                    self.thumb_receiver = None;
+                    self.discard_thumbnail = self.thumb_receiver.is_some();
                     self.thumb_next = None;
                     self.findings.clear();
                     self.crop_dirty = false;
@@ -2123,6 +2133,8 @@ impl ImageXar {
                     )
                     .clicked()
                 {
+                    self.preview_requested = true;
+                    self.preview_due = None;
                     self.start_preview(ctx);
                 }
             });
@@ -2391,7 +2403,16 @@ impl ImageXar {
         let busy = self.busy();
         let modal =
             self.confirm_move || self.preset_dialog || self.confirm_reset || self.system_settings;
-        let (ready, total) = self.prepared_count();
+        let (ready, total) = if self.report.is_none()
+            && !self.executing
+            && matches!(
+                self.workspace,
+                Workspace::Export | Workspace::Preview | Workspace::Check
+            ) {
+            self.prepared_count()
+        } else {
+            (0, 0)
+        };
         let status = if self.status.is_empty() {
             l.t("Lokale Verarbeitung", "Local processing").to_owned()
         } else {
@@ -3164,7 +3185,7 @@ impl eframe::App for ImageXar {
                         self.management_return = None;
                         self.strip_start = 0;
                         self.thumbs.clear();
-                        self.thumb_receiver = None;
+                        self.discard_thumbnail = self.thumb_receiver.is_some();
                         self.language = Language::German;
                         self.settings = Settings::default();
                         self.recursive = false;

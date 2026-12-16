@@ -145,6 +145,11 @@ impl Job {
         self.sources.remove(path);
         self.outputs.retain(|key, _| key.source != path);
     }
+    /// Drop all source-specific plans without changing profile templates or activation.
+    pub fn clear_sources(&mut self) {
+        self.sources.clear();
+        self.outputs.clear();
+    }
     pub fn active_keys(&self) -> impl Iterator<Item = &OutputKey> {
         self.outputs
             .keys()
