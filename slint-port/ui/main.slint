@@ -68,7 +68,7 @@ component Step inherits Label {
     horizontal-stretch: 0;
 }
 component FileCard inherits Rectangle {
-    in property <FileRow> row;
+    in property <FileRow> file-data;
     in property <bool> selected;
     in property <bool> enabled;
     in property <image> thumbnail;
@@ -78,7 +78,7 @@ component FileCard inherits Rectangle {
     border-color: root.selected || keys.has-focus ? Xar.cyan : Xar.border;
     background: root.selected || hit.has-hover ? #19262d : #181e23;
     accessible-role: button;
-    accessible-label: root.row.name;
+    accessible-label: root.file-data.name;
     accessible-enabled: root.enabled;
     accessible-action-default => {if root.enabled {root.clicked();}}
     forward-focus: keys;
@@ -93,8 +93,8 @@ component FileCard inherits Rectangle {
             width: 22px; height: 22px; source: @image-url("image.svg"); colorize: Xar.muted;
         }
     }
-    Label { x: 79px; y: 8px; width: parent.width - 90px; height: 22px; text: root.row.name; font-size: 13px; overflow: elide; color: Xar.title; }
-    Label { x: 79px; y: 31px; width: parent.width - 90px; height: 20px; text: root.row.detail; font-size: 11px; color: Xar.muted; overflow: elide; }
+    Label { x: 79px; y: 8px; width: parent.width - 90px; height: 22px; text: root.file-data.name; font-size: 13px; overflow: elide; color: Xar.title; }
+    Label { x: 79px; y: 31px; width: parent.width - 90px; height: 20px; text: root.file-data.detail; font-size: 11px; color: Xar.muted; overflow: elide; }
     hit := TouchArea { enabled: root.enabled; clicked => {keys.focus();root.clicked();} }
     keys := FocusScope {
         x: 0px; y: 0px; width: 0px; height: 0px; enabled: root.enabled;
@@ -102,28 +102,28 @@ component FileCard inherits Rectangle {
     }
 }
 component ProfileCard inherits Rectangle {
-    in property <ProfileRow> row;
+    in property <ProfileRow> profile-data;
     in property <bool> enabled;
     in property <bool> multi;
     in property <bool> english;
     callback changed;
     height: 68px; border-radius: 6px; border-width: 1px;
-    border-color: root.row.active ? Xar.border : #232b31;
-    background: root.row.active ? Xar.panel : Xar.window;
+    border-color: root.profile-data.active ? Xar.border : #232b31;
+    background: root.profile-data.active ? Xar.panel : Xar.window;
     HorizontalLayout {
         x: 8px; y: 5px; width: parent.width - 16px; height: 30px; spacing: 8px;
         Action {
-            label: root.multi ? (root.row.active ? "☑" : "☐") : (root.row.active ? "●" : "○");
-            width: 32px; height: 28px; flat: true; enabled: root.enabled; selected: root.row.active;
+            label: root.multi ? (root.profile-data.active ? "☑" : "☐") : (root.profile-data.active ? "●" : "○");
+            width: 32px; height: 28px; flat: true; enabled: root.enabled; selected: root.profile-data.active;
             clicked => {root.changed();}
         }
-        Label { text: root.row.name; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
-        if root.row.active: Label {
-            text: root.row.manual ? (root.english ? "Crops pending" : "Zuschnitte offen") : (root.english ? "Automatic" : "Automatisch");
-            font-size: 11px; color: root.row.manual ? Xar.warning : Xar.muted;
+        Label { text: root.profile-data.name; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
+        if root.profile-data.active: Label {
+            text: root.profile-data.manual ? (root.english ? "Crops pending" : "Zuschnitte offen") : (root.english ? "Automatic" : "Automatisch");
+            font-size: 11px; color: root.profile-data.manual ? Xar.warning : Xar.muted;
         }
     }
-    Label {x: 48px; y: 37px; width: parent.width - 56px; height: 20px; text: root.row.detail; font-size: 11px; color: Xar.muted; overflow: elide;}
+    Label {x: 48px; y: 37px; width: parent.width - 56px; height: 20px; text: root.profile-data.detail; font-size: 11px; color: Xar.muted; overflow: elide;}
 }
 component ResizeZone inherits TouchArea {
     in property <int> direction;
@@ -274,7 +274,7 @@ export component MainWindow inherits Window {
             ListView {
                 vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
                 for row[index] in root.files: FileCard {
-                    row: row; selected: root.selected == index; enabled: !root.busy && !root.settings-open;
+                    file-data: row; selected: root.selected == index; enabled: !root.busy && !root.settings-open;
                     thumbnail: root.original; has-thumbnail: root.selected == index && root.preview-ready;
                     clicked => {root.select-image(index);}
                 }
@@ -293,7 +293,7 @@ export component MainWindow inherits Window {
             ListView {
                 vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
                 for profile[index] in root.profiles: ProfileCard {
-                    row: profile; english: root.english; multi: root.multi; enabled: !root.busy && !root.settings-open;
+                    profile-data: profile; english: root.english; multi: root.multi; enabled: !root.busy && !root.settings-open;
                     changed => {root.toggle-profile(index);}
                 }
             }
