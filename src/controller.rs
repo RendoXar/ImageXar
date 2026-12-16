@@ -534,23 +534,28 @@ impl Controller {
         }
         let current = ui.get_page();
         match page {
-            IMAGES if current == OUTPUTS => { self.invalidate_check(); ui.set_page(IMAGES); }
+            IMAGES if current == OUTPUTS => { self.invalidate_check(); self.status(""); ui.set_page(IMAGES); }
             OUTPUTS if !self.files.is_empty() => {
-                self.invalidate_check(); ui.set_page(OUTPUTS);
+                self.invalidate_check();
+                if current != OUTPUTS { self.status(""); }
+                ui.set_page(OUTPUTS);
             }
             PREVIEW if !self.files.is_empty() && !self.active_indices().is_empty() => {
                 self.invalidate_check();
+                if current != PREVIEW { self.status(""); }
                 ui.set_page(PREVIEW);
                 self.start_preview();
             }
             PROFILES => {
                 if current != PROFILES {
                     self.return_page = current;
+                    self.status("");
                 }
                 self.invalidate_check();
                 ui.set_page(page);
             }
             -1 => {
+                if current != self.return_page { self.status(""); }
                 ui.set_page(self.return_page);
                 if self.return_page == PREVIEW { self.start_preview(); }
             }

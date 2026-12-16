@@ -44,7 +44,7 @@ component Action inherits Rectangle {
     forward-focus: keys;
     if !root.icon-only: Label {
         text: root.label; font-size: 13px;
-        color: !root.enabled ? Xar.muted : (root.selected ? Xar.cyan : Xar.text);
+        color: root.navigation-tab && root.selected ? Xar.cyan : (!root.enabled ? Xar.muted : (root.selected ? Xar.cyan : ((root.navigation-tab || root.flat) && !touch.has-hover ? Xar.muted : Xar.text)));
         x: root.path-field ? 10px : 0px;
         width: root.width - (root.path-field ? 20px : 0px);
         horizontal-alignment: root.path-field ? left : center;
@@ -53,7 +53,7 @@ component Action inherits Rectangle {
     }
     if root.icon-only: Image {
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-        width: 16px; height: 16px; source: root.symbol; colorize: touch.has-hover ? Xar.cyan : Xar.text;
+        width: 16px; height: 16px; source: root.symbol; colorize: !root.enabled ? Xar.muted : (touch.has-hover || root.selected ? Xar.cyan : (root.flat ? Xar.muted : Xar.text));
     }
     if root.navigation-tab && (root.selected || keys.has-focus || touch.has-hover): Rectangle {
         x: 2px; y: parent.height - 2px; width: parent.width - 4px; height: 1px;
@@ -87,7 +87,8 @@ component XarCheckBox inherits Rectangle {
     in property <bool> enabled: true;
     in-out property <bool> checked;
     callback toggled;
-    min-height: 24px;
+    min-height: 24px; min-width: root.text == "" ? 18px : 30px + check-label.preferred-width;
+    horizontal-stretch: 0;
     accessible-role: checkbox;
     accessible-checkable: true;
     accessible-enabled: root.enabled;
@@ -95,16 +96,20 @@ component XarCheckBox inherits Rectangle {
     accessible-checked <=> root.checked;
     accessible-action-default => { if root.enabled {root.checked = !root.checked; root.toggled();} }
     forward-focus: keys;
-    HorizontalLayout {
-        spacing: 12px;
-        Rectangle {
-            width: 18px; height: 18px; vertical-stretch: 0;
-            border-width: 1px; border-radius: 2px;
-            border-color: root.enabled && (root.checked || touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.muted;
-            background: root.checked ? (root.enabled ? Xar.cyan : #313b43) : Xar.field;
-            if root.checked: Label {text: "✓"; font-size: 13px; font-weight: 400; color: root.enabled ? #04161e : Xar.muted; horizontal-alignment: center;}
-        }
-        if root.text != "": Label {text: root.text; color: root.enabled ? Xar.text : Xar.muted; horizontal-stretch: 1;}
+    Rectangle {
+        x: root.text == "" ? (root.width - self.width)/2 : 0px;
+        y: (root.height - self.height)/2;
+        width: 18px; height: 18px;
+        border-width: 1px; border-radius: 2px;
+        border-color: root.enabled && (root.checked || touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.muted;
+        background: root.checked ? (root.enabled ? Xar.cyan : #313b43) : Xar.field;
+        if root.checked: Label {width: parent.width; height: parent.height; text: "✓"; font-size: 13px; font-weight: 400; color: root.enabled ? #04161e : Xar.muted; horizontal-alignment: center;}
+    }
+    check-label := Label {
+        x: 30px; y: 0px; width: max(0px, root.width - 30px); height: root.height;
+        text: root.text; visible: root.text != "";
+        color: root.enabled && (root.checked || touch.has-hover) ? Xar.text : Xar.muted;
+        overflow: elide;
     }
     touch := TouchArea {enabled: root.enabled; clicked => {keys.focus();root.checked = !root.checked; root.toggled();}}
     keys := FocusScope {
@@ -117,7 +122,7 @@ component XarSwitch inherits Rectangle {
     in property <bool> enabled: true;
     in-out property <bool> checked;
     callback toggled;
-    min-height: 28px;
+    min-height: 28px; min-width: switch-label.preferred-width + 44px;
     accessible-role: checkbox;
     accessible-checkable: true;
     accessible-enabled: root.enabled;
@@ -125,15 +130,17 @@ component XarSwitch inherits Rectangle {
     accessible-checked <=> root.checked;
     accessible-action-default => {if root.enabled {root.checked = !root.checked; root.toggled();}}
     forward-focus: keys;
-    HorizontalLayout {
-        spacing: 8px;
-        Label {text: root.text; horizontal-stretch: 1; color: root.enabled ? Xar.text : Xar.muted;}
-        Rectangle {
-            width: 36px; height: 20px; vertical-stretch: 0; border-radius: 10px; border-width: 1px;
-            border-color: root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.border;
-            background: root.checked && root.enabled ? Xar.cyan : #313b43;
-            Rectangle {width: 14px; height: 14px; x: root.checked ? 19px : 3px; y: 3px; border-radius: 7px; background: root.checked ? Xar.window : Xar.muted;}
-        }
+    switch-label := Label {
+        x: 0px; y: 0px; width: max(0px, root.width - 44px); height: root.height;
+        text: root.text; color: root.enabled && (root.checked || touch.has-hover) ? Xar.text : Xar.muted;
+        overflow: elide;
+    }
+    Rectangle {
+        x: root.width - self.width; y: (root.height - self.height)/2;
+        width: 36px; height: 20px; border-radius: 10px; border-width: 1px;
+        border-color: root.enabled && (touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.border;
+        background: root.checked && root.enabled ? Xar.cyan : #313b43;
+        Rectangle {width: 14px; height: 14px; x: root.checked ? 19px : 3px; y: (parent.height - self.height)/2; border-radius: 7px; background: root.checked ? Xar.window : Xar.muted;}
     }
     touch := TouchArea {enabled: root.enabled; clicked => {keys.focus();root.checked = !root.checked;root.toggled();}}
     keys := FocusScope {
@@ -215,7 +222,7 @@ component ProfileCard inherits Rectangle {
             width: 32px; height: 28px; flat: true; enabled: root.enabled; selected: root.profile-data.active;
             clicked => {root.changed();}
         }
-        Label { text: root.profile-data.name; font-weight: 400; horizontal-stretch: 1; overflow: elide; }
+        Label { text: root.profile-data.name; font-weight: 400; color: root.profile-data.active ? Xar.text : Xar.muted; horizontal-stretch: 1; overflow: elide; }
         if root.profile-data.active: Action { label: root.english ? "Customize" : "Anpassen"; width: 84px; height: 28px; enabled: root.enabled; clicked => {root.customize();} }
         if root.profile-data.active && !root.profile-data.manual: Action { label: root.english ? "Crop manually" : "Manuell zuschneiden"; width: 138px; height: 28px; enabled: root.enabled; clicked => {root.manualize();} }
         if root.profile-data.active: Action { label: root.english ? "Apply template" : "Vorlage übernehmen"; width: 134px; height: 28px; enabled: root.enabled; clicked => {root.restore-template();} }
@@ -371,6 +378,7 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-open: false;
     in-out property <int> settings-tab: 0;
     in property <int> update-phase: 0;
+    property <bool> update-available: root.update-phase == 3 || root.update-phase == 5;
     in property <string> update-text;
     in property <string> update-version;
     in property <bool> update-auto: false;
@@ -465,6 +473,13 @@ export component MainWindow inherits Window {
             Step {number: 4; current: root.stage; management: root.management; label: root.english ? "Results" : "Ergebnis";}
             Rectangle {horizontal-stretch: 1;}
             Action {label: root.english ? "Profiles" : "Profile"; navigation-tab: true; width: 72px; selected: root.page == 3; enabled: root.editable; clicked => {root.navigate(3);}}
+            Action {
+                label: root.update-available ? (root.english ? "Update available" : "Update verfügbar") : (root.english ? "Settings" : "Einstellungen");
+                navigation-tab: true; width: root.update-available ? 128px : 108px;
+                selected: root.update-available || root.settings-open;
+                enabled: root.editable;
+                clicked => {root.settings-tab = root.update-available ? 1 : 0; root.settings-open = true;}
+            }
         }
     }
 
@@ -721,14 +736,6 @@ export component MainWindow inherits Window {
                 height: 32px; spacing: 8px;
                 Label {text: "/"; color: Xar.cyan; font-size: 16px; font-weight: 400;}
                 Label {text: "by RendoXar"; font-size: 12px; font-weight: 400;}
-                Action {
-                    label: root.update-phase == 3 || root.update-phase == 5 ? (root.english ? "Update available" : "Update verfügbar") : (root.english ? "Settings" : "Einstellungen");
-                    flat: true; width: root.update-phase == 3 || root.update-phase == 5 ? 126px : 32px; enabled: root.editable;
-                    icon-only: root.update-phase != 3 && root.update-phase != 5;
-                    symbol: @image-url("settings.svg");
-                    selected: root.update-phase == 3 || root.update-phase == 5;
-                    clicked => {root.settings-tab = root.update-phase == 3 || root.update-phase == 5 ? 1 : 0; root.settings-open = true;}
-                }
                 Rectangle {horizontal-stretch: 1;}
                 if root.busy && !root.executing: Label {text: "…"; color: Xar.cyan;}
                 if root.page == 1 || root.page == 2 || root.page == 5: Action {label: root.english ? "Back" : "Zurück"; flat: true; width: 70px; enabled: root.editable; clicked => {root.back();}}

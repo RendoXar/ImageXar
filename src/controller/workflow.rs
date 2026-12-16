@@ -387,6 +387,7 @@ impl Controller {
         let Some(profile) = self.profile_ids.iter().position(|id| *id == key.profile) else { return; };
         self.preview_profile = profile;
         ui.set_selected(index as i32);
+        if ui.get_page() != PREVIEW { self.status(""); }
         ui.set_page(PREVIEW);
         self.render_profiles(&ui);
         self.render_workflow(&ui);
@@ -583,6 +584,7 @@ impl Controller {
         }
         if let Some(ui) = self.ui.upgrade() {
             self.invalidate_check();
+            if ui.get_page() != REVIEW { self.status(""); }
             ui.set_page(REVIEW);
             Self::clear_preview(&ui);
             self.render_workflow(&ui);
