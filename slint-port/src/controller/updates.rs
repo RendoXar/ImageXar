@@ -1,7 +1,6 @@
 //! Event-driven Slint adapter for the existing verified update backend.
 use super::{Controller, IMAGES, MainWindow, t};
 use crate::updater_core::{self, Offer, Package, VERSION};
-use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
 pub(super) const DEVELOPMENT: bool = cfg!(feature = "development-candidate");

@@ -186,7 +186,10 @@ jobs:
             slint-port/target/release/build
             slint-port/target/release/deps
           key: imagexar-slint-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.slint_cache_context.outputs.image }}-${{ hashFiles('slint-port/Cargo.lock', 'slint-port/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config', 'slint-port/.cargo/config.toml', 'slint-port/.cargo/config') }}
+          restore-keys: |
+            imagexar-slint-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.slint_cache_context.outputs.image }}-${{ hashFiles('slint-port/Cargo.lock', 'slint-port/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config', 'slint-port/.cargo/config.toml', 'slint-port/.cargo/config') }}-retry
       - name: Verify pinned port lockfile
+        id: slint_locked
         working-directory: slint-port
         shell: pwsh
         run: |
@@ -194,6 +197,7 @@ jobs:
           cargo metadata --locked --format-version 1 --no-deps
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify software-only graph
+        id: slint_graph
         working-directory: slint-port
         shell: pwsh
         run: |
@@ -202,6 +206,7 @@ jobs:
           $legacy = $graph | Select-String -Pattern '^(eframe|egui|egui_glow|egui-winit|glow|glutin(-winit)?|femtovg|i-slint-renderer-femtovg|i-slint-renderer-skia|wgpu(-core|-hal)?) v'
           if ($legacy) { $legacy; throw "Unexpected GPU or legacy UI dependency in active graph" }
       - name: Strict Clippy
+        id: slint_clippy
         working-directory: slint-port
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test reused core and dialog lifecycle
@@ -217,6 +222,7 @@ jobs:
           Copy-Item slint-port/target/release/imagexar-slint.exe slint-dist/ImageXar-Slint-Development.exe
           Copy-Item slint-port/Cargo.lock,LICENSE,docs/SLINT-PORT.md slint-dist/
       - name: Upload software renderer candidate
+        id: slint_package
         uses: actions/upload-artifact@v4
         with:
           name: ImageXar-Slint-Development
@@ -225,7 +231,9 @@ jobs:
           retention-days: 7
       - name: Prepare Slint dependency-only cache
         id: slint_cache_prepare
-        if: steps.slint_cache.outcome == 'success' && steps.slint_cache.outputs.cache-hit != 'true'
+        # A failed application check must not discard already built dependencies.
+        # Never save on cancellation, invalid lock/graph or a failed restore action.
+        if: ${{ !cancelled() && steps.slint_locked.outcome == 'success' && steps.slint_graph.outcome == 'success' && (steps.slint_clippy.outcome == 'success' || steps.slint_clippy.outcome == 'failure') && steps.slint_cache.outcome == 'success' && steps.slint_cache.outputs.cache-hit != 'true' && (steps.slint_package.outcome == 'success' || steps.slint_cache.outputs.cache-matched-key != format('{0}-retry', steps.slint_cache.outputs.cache-primary-key)) }}
         continue-on-error: true
         working-directory: slint-port
         shell: pwsh
@@ -235,7 +243,9 @@ jobs:
           cargo clean --locked -p imagexar-slint --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Save Slint dependency cache
-        if: steps.slint_cache_prepare.outcome == 'success'
+        # A full successful package always upgrades a restored retry checkpoint
+        # to the canonical key. A failed run can only save the separate retry key.
+        if: ${{ !cancelled() && steps.slint_cache_prepare.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -247,4 +257,4 @@ jobs:
             slint-port/target/release/.fingerprint
             slint-port/target/release/build
             slint-port/target/release/deps
-          key: ${{ steps.slint_cache.outputs.cache-primary-key }}
+          key: ${{ steps.slint_package.outcome == 'success' && steps.slint_cache.outputs.cache-primary-key || format('{0}-retry', steps.slint_cache.outputs.cache-primary-key) }}
