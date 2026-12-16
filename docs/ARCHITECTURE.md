@@ -29,3 +29,11 @@ Filesystem checks are not a transaction against concurrent external changes or p
 ## Design choices
 
 Independent applications, one shared state per job and no persistent image cache. Slint 1.17.1 uses winit and software rendering without egui or an active GPU renderer. The original processing, job, preflight and execution modules remain authoritative. The previous renderer and prototype are retained in Git history, not in the current build tree. Native Windows acceptance is distinct from automated tests.
+
+## Category destinations (0.8.1)
+
+A named OutputProfile stores a default-off subfolder flag. When enabled, destination() uses the global output folder plus the profile name; the previous explicit output path remains stored. validate_profile applies the existing Windows filename rules to category names, rejecting separators, traversal, reserved names and invalid endings. Quick output stays unchanged.
+
+Job readiness and review use this canonical destination rule. Preflight canonicalizes the existing base, checks a category's type/containment, and uses the existing parent for writability/free-space estimates if the single child is absent. It does not create that child. Collision checking and archive conflict checks use the effective output directory. Checked OutputJob retains the effective path and the category flag; processing creates at most the approved child when conversion actually runs, reuses an existing real directory, rejects files, symlinks/junctions and changed canonical parent paths, and repeats validation before writing. Retry uses the immutable checked destination and existing receipt/source validation. This is not a filesystem transaction against arbitrary malicious concurrent changes. Empty app-created category directories may remain after a failed export; never delete existing user directories automatically.
+
+The 0.8.1 settings view retains language, optional updates and confirmed reset, separated into tabs. Storage locations remain independent. Regular Segoe UI text and subdued graphite actions are an owner-approved ImageXar refinement; shared design standard unchanged. No engine or dependency changes.

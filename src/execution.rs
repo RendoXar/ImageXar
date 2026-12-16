@@ -577,6 +577,34 @@ mod tests {
         }
     }
     #[test]
+    fn category_created_only_on_export_and_reused_without_overwriting() {
+        let f = Fixture::new();
+        let mut j = Job::default();
+        let id = j.add_profile(&OutputProfile {
+            name: "News".into(), subfolder: true,
+            settings: Settings { format: Format::Png, ..Default::default() },
+            ..Default::default()
+        }).unwrap();
+        j.set_source(f.source.clone(), Some(SourceStamp::inspect(&f.source).unwrap()));
+        j.set_active(&[id]).unwrap();
+        let folder = f.a.join("News");
+        let checked = check(&j, Some(&f.a), ArchiveRequest::Disabled).into_checked().unwrap();
+        assert!(!folder.exists());
+        let cancelled = execute(checked, ArchiveConsent::NotRequested, || true, |_| {}).unwrap();
+        assert!(cancelled.cancelled);
+        assert!(!folder.exists());
+        let first = execute(check(&j, Some(&f.a), ArchiveRequest::Disabled).into_checked().unwrap(), ArchiveConsent::NotRequested, || false, |_| {}).unwrap();
+        assert_eq!(first.progress.successful, 1);
+        assert!(folder.join("original.png").is_file());
+        let second = execute(check(&j, Some(&f.a), ArchiveRequest::Disabled).into_checked().unwrap(), ArchiveConsent::NotRequested, || false, |_| {}).unwrap();
+        assert_eq!(second.progress.successful, 1);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        assert!(f.source.is_file());
+        fs::write(f.b.join("News"), b"keep").unwrap();
+        assert!(check(&j, Some(&f.b), ArchiveRequest::Disabled).into_checked().is_none());
+        assert_eq!(fs::read(f.b.join("News")).unwrap(), b"keep");
+    }
+    #[test]
     fn archive_requires_consent_before_any_write() {
         let f = Fixture::new();
         let c = f.checked(true);

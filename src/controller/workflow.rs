@@ -239,6 +239,7 @@ impl Controller {
                 settings: self.prefs.settings.clone(),
                 output: None,
                 suffix: self.prefs.quick_suffix.clone(),
+                subfolder: false,
                 enabled: !self.prefs.quick_disabled,
             })
         } else {
@@ -521,7 +522,8 @@ impl Controller {
             let profile = self.saved_profile(index)?;
             Some(ProfileRow {
                 name: self.profile_name(index).into(),
-                detail: summary(&profile.settings, self.prefs.english).into(),
+                detail: format!("{}{}", summary(&profile.settings, self.prefs.english),
+                    if profile.subfolder { t(self.prefs.english, " · Unterordner", " · Subfolder") } else { "" }).into(),
                 active: false,
                 manual: profile.settings.resize == Resize::Manual,
             })
@@ -551,7 +553,7 @@ impl Controller {
                 Some(reason) => (2, readiness_text(reason, self.prefs.english)),
                 None => (2, t(self.prefs.english, "Unbekannte Ausgabe", "Unknown output").into()),
             };
-            let destination = config.output.as_deref().or(self.prefs.output.as_deref())
+            let destination = config.destination(self.prefs.output.as_deref()).as_deref()
                 .map(display_path).unwrap_or_default();
             let stem = key.source.file_stem().unwrap_or_default().to_string_lossy();
             let name = format!("{stem}{}.{}", config.suffix, config.settings.format.extension());
@@ -659,7 +661,24 @@ impl Controller {
         ui.set_busy(false);
         match rx.try_recv() {
             Ok(report) => {
-                let rows: Vec<_> = report.findings.iter().map(|finding| finding_row(finding, self.prefs.english)).collect();
+                // Merge only identical informational findings. Never hide blocking
+                // errors or distinct destinations.
+                let mut rows: Vec<TextRow> = Vec::new();
+                let mut collisions = std::collections::BTreeMap::<String, usize>::new();
+                for finding in &report.findings {
+                    if finding.code == Code::NameCollision && !finding.blocking {
+                        *collisions.entry(finding.detail.clone()).or_default() += 1;
+                    } else {
+                        rows.push(finding_row(finding, self.prefs.english));
+                    }
+                }
+                for (detail, count) in collisions {
+                    let mut row = finding_row(&Finding { scope: Scope::Job, code: Code::NameCollision, detail, blocking: false }, self.prefs.english);
+                    if count > 1 {
+                        row.status = format!("{} · {count}×", row.status).into();
+                    }
+                    rows.push(row);
+                }
                 ui.set_findings(ModelRc::new(VecModel::from(rows)));
                 self.checked = report.into_checked();
                 self.render_workflow(&ui);
@@ -905,6 +924,8 @@ impl Controller {
                 (Target::Work(index), config)
             } else { return; }
         };
+        ui.set_draft_subfolder(config.subfolder);
+        ui.set_draft_category_allowed(matches!(target, Target::New | Target::Template(1..) | Target::Work(1..) | Target::Single(_, 1..)));
         ui.set_draft_name(config.name.as_str().into());
         ui.set_draft_width(config.settings.width.to_string().into());
         ui.set_draft_height(config.settings.height.to_string().into());
@@ -943,6 +964,7 @@ impl Controller {
         let mut config = draft.config.clone();
         let result = (|| -> processing::Result<()> {
             config.name = ui.get_draft_name().trim().to_owned();
+            config.subfolder = ui.get_draft_category_allowed() && ui.get_draft_subfolder();
             config.settings.width = ui.get_draft_width().trim().parse()?;
             config.settings.height = ui.get_draft_height().trim().parse()?;
             config.settings.quality = ui.get_draft_quality().trim().parse()?;

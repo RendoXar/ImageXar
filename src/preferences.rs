@@ -56,11 +56,27 @@ pub struct OutputProfile {
     pub output: Option<PathBuf>,
     pub suffix: String,
     pub enabled: bool,
+    pub subfolder: bool,
+}
+impl OutputProfile {
+    /// Category folders always follow the global destination; existing custom
+    /// destinations remain stored and become active again when disabled.
+    pub fn base_output<'a>(&'a self, default: Option<&'a std::path::Path>) -> Option<&'a std::path::Path> {
+        if self.subfolder { default } else { self.output.as_deref().or(default) }
+    }
+    pub fn destination(&self, default: Option<&std::path::Path>) -> Option<PathBuf> {
+        self.base_output(default).map(|base| {
+            if self.subfolder { base.join(&self.name) } else { base.to_path_buf() }
+        })
+    }
 }
 pub const MAX_PROFILES: usize = 32;
 pub fn validate_profile(p: &OutputProfile) -> Result<()> {
     if p.name.trim().is_empty() || p.name.chars().count() > 80 {
         return Err("Profile name must contain 1–80 characters.".into());
+    }
+    if p.subfolder && !crate::preflight::filename_valid(&p.name) {
+        return Err("Profile name is not a valid Windows folder name.".into());
     }
     if p.settings.resize != processing::Resize::Original {
         processing::dimensions_ok(p.settings.width, p.settings.height)?;
@@ -340,6 +356,23 @@ pub fn validate(p: &Preset) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn category_folder_is_opt_in_and_tracks_global_destination() {
+        let mut prefs = Preferences::parse(br#"{"profiles_migrated":true,"profiles":[{"name":"News","output":"custom"}]}"#).unwrap();
+        let profile = &mut prefs.profiles[0];
+        assert!(!profile.subfolder);
+        assert_eq!(profile.destination(Some(std::path::Path::new("base"))), Some(PathBuf::from("custom")));
+        profile.subfolder = true;
+        assert_eq!(profile.destination(Some(std::path::Path::new("new-base"))), Some(PathBuf::from("new-base").join("News")));
+        assert!(profile.destination(None).is_none());
+        for invalid in ["..", ".", "CON", "a/b", "a\\b", "C:drive", "folder.", "folder "] {
+            profile.name = invalid.into();
+            assert!(validate_profile(profile).is_err(), "{invalid}");
+        }
+        profile.name = "News".into();
+        let restored = Preferences::parse(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert!(restored.profiles[0].subfolder);
+    }
     #[test]
     fn single_and_multiple_modes_preserve_independent_selections() {
         let mut p=Preferences::parse(br#"{"profiles_migrated":true,"quick_disabled":true,"profiles":[{"name":"Cover","enabled":true},{"name":"Card","enabled":true},{"name":"Other"}]}"#).unwrap();

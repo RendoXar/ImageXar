@@ -2,7 +2,7 @@
 //! Writability probes create and remove uniquely named empty files in selected destinations.
 use crate::{
     job::{Job, OutputKey, Readiness, SourceStamp},
-    processing::OutputJob,
+    processing::{self, OutputJob},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -145,7 +145,7 @@ fn probe_writable(dir: &Path) -> io::Result<()> {
     ))
 }
 /// Windows filename rules apply on every platform because the shipped app targets Windows.
-fn filename_valid(name: &str) -> bool {
+pub(crate) fn filename_valid(name: &str) -> bool {
     if name.is_empty()
         || name.encode_utf16().count() > 255
         || name.ends_with('.')
@@ -348,10 +348,16 @@ pub fn check(
             }
             None => None,
         };
-        let Some(target) = p.config().output.as_deref().or(default_output) else {
+        let Some(target) = p.config().base_output(default_output) else {
             continue;
         };
-        let dir = match directory(target) {
+        let dir = match directory(target).and_then(|base| {
+            if p.config().subfolder {
+                processing::category_directory(&base, &p.config().name, false)
+            } else {
+                Ok(base)
+            }
+        }) {
             Ok(dir) => dir,
             Err(e) => {
                 finding(
@@ -366,7 +372,14 @@ pub fn check(
         };
         let k = path_key(&dir);
         output_dirs.insert(k.clone());
-        dirs.entry(k).or_insert_with(|| dir.clone());
+        // A missing opted-in category is checked against its existing parent.
+        // Preflight must not create it. Existing categories are probed directly.
+        let probe = if p.config().subfolder && !dir.exists() {
+            dir.parent().expect("validated category parent").to_path_buf()
+        } else {
+            dir.clone()
+        };
+        dirs.entry(path_key(&probe)).or_insert_with(|| probe.clone());
         resolved.insert(key.clone(), dir.clone());
         match output_filename(
             &key.source,
@@ -386,7 +399,7 @@ pub fn check(
             // Heuristic, not a compressed-size prediction: 4 bytes/pixel + 64 KiB.
             add_estimate(
                 &mut estimates,
-                &dir,
+                &probe,
                 u64::from(g.output.0) * u64::from(g.output.1) * 4 + 65536,
             );
         }

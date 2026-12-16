@@ -275,7 +275,7 @@ impl Job {
         if output.config.settings.resize == Resize::Manual && !output.confirmed {
             return Some(Readiness::CropRequired);
         }
-        if output.config.output.as_deref().or(default_output).is_none() {
+        if output.config.base_output(default_output).is_none() {
             return Some(Readiness::MissingDestination);
         }
         Some(Readiness::Ready(geometry))
@@ -308,18 +308,14 @@ impl Job {
             .map(|key| {
                 let p = &self.outputs[key];
                 let stamp = self.sources[&key.source].ok_or("Source unavailable")?;
-                let dir = p
-                    .config
-                    .output
-                    .as_deref()
-                    .or(default_output)
-                    .ok_or("Missing destination")?;
+                let dir = p.config.destination(default_output).ok_or("Missing destination")?;
                 Ok((
                     key.clone(),
                     stamp,
                     processing::OutputJob {
                         name: p.config.name.clone(),
-                        output: dir.to_path_buf(),
+                        output: dir,
+                        subfolder: p.config.subfolder,
                         settings: p.config.settings.clone(),
                         suffix: p.config.suffix.clone(),
                         crop: p.crop,

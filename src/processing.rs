@@ -639,6 +639,7 @@ pub fn validate_suffix(s: &str) -> Result<()> {
 pub struct OutputJob {
     pub name: String,
     pub output: PathBuf,
+    pub subfolder: bool,
     pub settings: Settings,
     pub suffix: String,
     pub crop: CropSelection,
@@ -740,6 +741,43 @@ fn matches_original(path: &Path, original: &[u8]) -> Result<bool> {
         .read_to_end(&mut bytes)?;
     Ok(bytes.as_slice() == original)
 }
+/// Resolve only one validated category component below an already canonical base.
+/// Reparse points (including junctions) and files are never accepted as categories.
+/// The review path is read-only; creation is permitted only during actual export.
+pub(crate) fn category_directory(base: &Path, name: &str, create: bool) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || Error::new(ErrorKind::InvalidInput, "Invalid or redirected category folder");
+    if !crate::preflight::filename_valid(name) || base.canonicalize()? != base || !base.is_dir() {
+        return Err(invalid());
+    }
+    let child = base.join(name);
+    match fs::symlink_metadata(&child) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound && !create => return Ok(child),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            match fs::create_dir(&child) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    let meta = fs::symlink_metadata(&child)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(invalid());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT also rejects directory junctions.
+        if meta.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+    }
+    let actual = child.canonicalize()?;
+    if actual.parent() != Some(base) { return Err(invalid()); }
+    Ok(actual)
+}
+
 fn export_many_impl(
     path: &Path,
     jobs: &[OutputJob],
@@ -769,9 +807,18 @@ fn export_many_impl(
     {
         return Err("Original destination must differ from source folder.".into());
     }
-    let resolve = |job: &OutputJob| -> Result<PathBuf> {
+    let resolve = |job: &OutputJob, create: bool| -> Result<PathBuf> {
         validate_suffix(&job.suffix)?;
-        let dir = job.output.canonicalize()?;
+        let dir = if job.subfolder {
+            let base = job.output.parent().ok_or("Missing category parent")?;
+            let name = job.output.file_name().and_then(|n| n.to_str()).ok_or("Invalid category folder")?;
+            if archive.as_ref().is_some_and(|a| a == &job.output) {
+                return Err("Original destination must differ from output folder.".into());
+            }
+            category_directory(base, name, create)?
+        } else {
+            job.output.canonicalize()?
+        };
         if !dir.is_dir() {
             return Err("Output folder must exist.".into());
         }
@@ -787,7 +834,7 @@ fn export_many_impl(
     // output directory to its own output instead of failing its valid siblings.
     if !checked {
         for job in jobs {
-            resolve(job)?;
+            resolve(job, false)?;
         }
     }
 
@@ -835,7 +882,7 @@ fn export_many_impl(
         }
         notify(ExportProgress::Started(index));
         let output = (|| -> Result<OutputReceipt> {
-            let dir = resolve(job)?;
+            let dir = resolve(job, true)?;
             let (bytes, dimensions) = encode_transformed(&source, &job.settings, job.crop)?;
             let decoded = image::load_from_memory(&bytes)?;
             if (decoded.width(), decoded.height()) != dimensions {
@@ -848,6 +895,13 @@ fn export_many_impl(
                 .to_os_string();
             stem.push(&job.suffix);
             stem.push(".placeholder");
+            if job.subfolder {
+                let base = dir.parent().ok_or("Missing category parent")?;
+                let name = dir.file_name().and_then(|n| n.to_str()).ok_or("Invalid category folder")?;
+                if category_directory(base, name, false)? != dir || !dir.is_dir() {
+                    return Err("Category directory changed during export.".into());
+                }
+            }
             if checked && dir.canonicalize().map_or(true, |p| p != dir) {
                 return Err("Output directory changed during export.".into());
             }
@@ -974,6 +1028,7 @@ mod tests {
         let job = |name: &str, w, h| OutputJob {
             name: name.into(),
             output: out.clone(),
+            subfolder: false,
             settings: Settings {
                 width: w,
                 height: h,
@@ -1033,6 +1088,7 @@ mod tests {
         let jobs = vec![OutputJob {
             name: "One".into(),
             output: out.clone(),
+            subfolder: false,
             settings: Default::default(),
             suffix: String::new(),
             crop: Default::default(),
@@ -1079,6 +1135,7 @@ mod tests {
         let job = |name: &str, dir: PathBuf, x| OutputJob {
             name: name.into(),
             output: dir,
+            subfolder: false,
             settings: s.clone(),
             suffix: String::new(),
             crop: CropSelection {

@@ -226,6 +226,7 @@ impl Controller {
             settings: prefs.settings.clone(),
             output: None,
             suffix: prefs.quick_suffix.clone(),
+            subfolder: false,
             enabled: !prefs.quick_disabled,
         };
         let mut profile_ids = Vec::new();
@@ -430,7 +431,8 @@ impl Controller {
             let template = self.job.profile(*id)?;
             Some(ProfileRow {
                 name: self.profile_name(index).into(),
-                detail: summary(&template.settings, self.prefs.english).into(),
+                detail: format!("{}{}", summary(&template.settings, self.prefs.english),
+                    if template.subfolder { t(self.prefs.english, " · Unterordner", " · Subfolder") } else { "" }).into(),
                 active: active.contains(&index),
                 manual: template.settings.resize == Resize::Manual,
             })

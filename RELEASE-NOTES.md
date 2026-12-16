@@ -1,23 +1,21 @@
-# ImageXar 0.8.0 – THE SLINT UPDATE
+# ImageXar 0.8.1 — UI & CATEGORY FOLDERS
 
 Compact. Consistent. Focused.
 
 ## English
 
-- Replaced the previous GUI renderer with Slint software rendering while retaining the SEAMLESS workflow and the established image-processing core.
-- Lower idle memory in practical use: approximately 55 MB before the port and 5 MB after completing an image job in the tested development candidate. Actual memory depends on images, workload and system.
-- Native file and folder dialogs run in a temporary isolated process.
-- Bounded image thumbnails, independent output profiles, manual crops with encoded previews, checked exports and collision-safe filenames.
-- Consistent cyan selection controls, localized preflight messages and readable destination paths.
-- Optional verified updates and existing preferences remain available.
+- Calmer SEAMLESS interface: regular-weight typography, graphite action buttons, restrained cyan focus/selection accents, and more space between cards.
+- Settings now have General, Updates and Maintenance tabs, a language dropdown and a startup update switch. Locations remain a separate management view.
+- Optional category subfolders in named output profiles. Enable **Create subfolder** to use the standard output folder plus the profile name. Existing profiles remain unchanged until enabled; disabling the option restores the previous destination choice.
+- Review shows the effective destination. Missing category folders are created only during conversion, existing folders are reused, and invalid names or redirected category directories are rejected. Existing collision-safe export and original protection remain.
+- Repeated identical collision notices are grouped; blocking findings remain visible.
 
 ## Deutsch
 
-- Umstellung der bisherigen Oberfläche auf Slint mit Software-Rendering. SEAMLESS-Arbeitsablauf und bestehender Bildverarbeitungskern bleiben erhalten.
-- Geringere Grundlast im Praxistest: etwa 55 MB vor der Umstellung und 5 MB nach Auftragsabschluss im getesteten Entwicklungskandidaten. Der tatsächliche Speicherverbrauch hängt von Bildern, Arbeitslast und System ab.
-- Native Datei- und Ordnerdialoge laufen in einem temporären isolierten Prozess.
-- Begrenzte Vorschaubilder, unabhängige Ausgabeprofile, manuelle Zuschnitte mit kodierter Vorschau, Auftragsprüfung und kollisionssichere Dateinamen.
-- Einheitliche cyanfarbene Auswahlfelder, lokalisierte Prüfhinweise und lesbare Zielpfade.
-- Optionale geprüfte Updates und bestehende Einstellungen bleiben verfügbar.
+- Ruhigeres SEAMLESS-Design: normale Schriftstärke, Graphit-Schaltflächen, dezente Cyan-Akzente für Fokus und Auswahl sowie Abstände zwischen Karten.
+- Einstellungen mit Allgemein, Updates und Wartung, Sprach-Dropdown und Schalter für die Updatesuche beim Start. Speicherorte bleiben eine eigene Verwaltungsansicht.
+- Optionale Kategorie-Unterordner in benannten Ausgabeprofilen. **Unterordner erstellen** verwendet Standard-Zielordner plus Profilname. Bestehende Profile bleiben bis zur Aktivierung unverändert; beim Deaktivieren gilt wieder die bisherige Zielordnerwahl.
+- Auftragsprüfung zeigt den effektiven Zielpfad. Fehlende Kategorieordner werden erst bei der Konvertierung angelegt, vorhandene Ordner wiederverwendet, ungültige Namen und umgeleitete Kategorieordner abgewiesen. Überschreibschutz und Originalschutz bleiben bestehen.
+- Identische Namenskonflikthinweise werden zusammengefasst; blockierende Prüfhinweise bleiben sichtbar.
 
-Windows x64 · Portable ImageXar.exe · Unsigned / nicht signiert · Verify / Prüfen: SHA256SUMS.txt.
+Slint 1.17.1 and existing locked third-party dependencies unchanged. Windows x64 · Portable ImageXar.exe · Unsigned / nicht signiert · Verify / Prüfen: SHA256SUMS.txt.
