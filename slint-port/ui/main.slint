@@ -1,0 +1,168 @@
+import { ScrollView } from "std-widgets.slint";
+
+global Xar {
+    out property <color> window: #11171c;
+    out property <color> panel: #13181d;
+    out property <color> field: #0a0f13;
+    out property <color> border: #313b43;
+    out property <color> text: #e5eaed;
+    out property <color> title: #f5f8fa;
+    out property <color> cyan: #1ecfee;
+    out property <color> muted: #9aa8b2;
+}
+
+component Label inherits Text {
+    color: Xar.text; font-size: 14px; vertical-alignment: center;
+}
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    callback clicked;
+    min-width: 32px; height: 32px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: 6px; border-width: 1px;
+    border-color: touch.has-hover || keys.has-focus || root.primary ? Xar.cyan : Xar.border;
+    background: root.primary && root.enabled ? Xar.cyan : (touch.has-hover && root.enabled ? #233039 : #1d242a);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled {root.clicked();} }
+    forward-focus: keys;
+    Label {
+        text: root.label; font-size: 13px;
+        color: !root.enabled ? Xar.muted : (root.primary ? #04161e : Xar.text);
+        horizontal-alignment: center;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => {keys.focus();root.clicked();} }
+    keys := FocusScope {
+        x: 0px; y: 0px; width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {root.clicked();return accept;}
+            return reject;
+        }
+    }
+}
+component ResizeZone inherits TouchArea {
+    in property <int> direction;
+    callback resize(int);
+    pointer-event(event) => {if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {root.resize(root.direction);}}
+}
+component PreviewPane inherits Rectangle {
+    in property <string> label;
+    in property <image> picture;
+    background: Xar.field; border-color: Xar.border; border-width: 1px; border-radius: 6px;
+    Label { x: 12px; y: 8px; height: 24px; text: root.label; font-weight: 700; }
+    Image {
+        x: 8px; y: 40px; width: max(0px, parent.width - 16px); height: max(0px, parent.height - 48px);
+        source: root.picture; image-fit: contain;
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "ImageXar – Slint Entwicklung";
+    preferred-width: 1120px; preferred-height: 760px;
+    min-width: 760px; min-height: 560px;
+    no-frame: true; background: Xar.window;
+    default-font-family: "Segoe UI"; default-font-size: 14px;
+    in property <[string]> names;
+    in property <int> selected: -1;
+    in property <bool> busy: false;
+    in property <image> original;
+    in property <image> output;
+    in property <string> detail;
+    in property <string> status: "Keine Bilder ausgewählt.";
+    callback pick(bool);
+    callback select-image(int);
+    callback clear();
+    callback dialog-finished();
+    callback window-command(int);
+
+    header := Rectangle {
+        x: 0px; y: 0px; height: 44px; width: parent.width;
+        Image { x: 14px; y: 8px; width: 28px; height: 28px; source: @image-url("xar-mark.svg"); }
+        HorizontalLayout {
+            x: 50px; y: 0px; height: 44px; width: parent.width - 180px; spacing: 0px;
+            Label { text: "Image"; font-size: 22px; font-weight: 700; color: Xar.title; }
+            Label { text: "Xar"; font-size: 22px; font-weight: 700; color: Xar.cyan; }
+            Label { text: "   Software-Rendering · Entwicklung"; font-size: 11px; color: Xar.muted; horizontal-stretch: 1; }
+        }
+        TouchArea {
+            x: 0px; y: 0px; width: parent.width - 112px; height: parent.height;
+            property <bool> drag-started: false;
+            pointer-event(event) => {
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {self.drag-started=false;}
+            }
+            moved => {
+                if self.pressed && !self.drag-started &&
+                   (self.mouse-x - self.pressed-x > 3px || self.pressed-x - self.mouse-x > 3px ||
+                    self.mouse-y - self.pressed-y > 3px || self.pressed-y - self.mouse-y > 3px) {
+                    self.drag-started=true;root.window-command(3);
+                }
+            }
+            double-clicked => {root.window-command(1);}
+        }
+        HorizontalLayout {
+            x: parent.width - 108px; y: 9px; width: 102px; height: 26px; spacing: 2px;
+            Action { label: "−"; width: 32px; height: 25px; clicked => {root.window-command(0);} }
+            Action { label: "□"; width: 32px; height: 25px; clicked => {root.window-command(1);} }
+            Action { label: "×"; width: 32px; height: 25px; clicked => {root.window-command(2);} }
+        }
+    }
+    VerticalLayout {
+        x: 16px; y: 54px; width: parent.width - 32px; height: parent.height - 108px;
+        spacing: 9px;
+        HorizontalLayout {
+            height: 32px;
+            Label { text: "Bilder"; color: Xar.cyan; font-weight: 700; }
+            Label { text: "→"; color: Xar.muted; }
+            Label { text: "Ausgaben  →  Zuschnitt  →  Prüfung  →  Ergebnis"; color: Xar.muted; horizontal-stretch: 1; }
+        }
+        Label { text: "Welche Bilder möchtest du bearbeiten?"; font-size: 19px; font-weight: 700; height: 28px; }
+        HorizontalLayout {
+            height: 34px; spacing: 8px;
+            Action { label: "Bilder auswählen"; primary: true; width: 160px; enabled: !root.busy; clicked => {root.pick(false);} }
+            Action { label: "Ordner hinzufügen"; width: 160px; enabled: !root.busy; clicked => {root.pick(true);} }
+            Action { label: "Leeren"; width: 90px; enabled: !root.busy && root.names.length > 0; clicked => {root.clear();} }
+            Label { text: "\{root.names.length} Bilder"; color: Xar.muted; horizontal-stretch: 1; }
+        }
+        if root.names.length == 0: Rectangle {
+            vertical-stretch: 1; background: Xar.field; border-width: 1px; border-color: Xar.border; border-radius: 6px;
+            Label { text: "Bilder auswählen · lokaler Import"; color: Xar.muted; horizontal-alignment: center; }
+        }
+        if root.names.length > 0: ScrollView {
+            height: 102px; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+            VerticalLayout {
+                alignment: start; spacing: 3px;
+                for name[index] in root.names: Rectangle {
+                    height: 30px; border-radius: 4px;
+                    background: index == root.selected ? #14343e : Xar.panel;
+                    Label { x: 8px; width: parent.width - 16px; text: name; overflow: elide; }
+                    TouchArea { enabled: !root.busy; clicked => {root.select-image(index);} }
+                }
+            }
+        }
+        if root.names.length > 0: HorizontalLayout {
+            vertical-stretch: 1; spacing: 10px;
+            PreviewPane { label: "Original"; picture: root.original; horizontal-stretch: 1; }
+            PreviewPane { label: "Ausgabe · WebP"; picture: root.output; horizontal-stretch: 1; }
+        }
+        if root.detail != "": Label { text: root.detail; height: 22px; color: Xar.muted; overflow: elide; }
+    }
+    HorizontalLayout {
+        x: 16px; y: parent.height - 42px; width: parent.width - 32px; height: 32px; spacing: 8px;
+        Label { text: "/"; color: Xar.cyan; font-weight: 700; }
+        Label { text: "by RendoXar"; font-size: 12px; font-weight: 700; }
+        Label { text: root.status; color: Xar.muted; horizontal-stretch: 1; overflow: elide; }
+        Label { text: "Nur Vorschau · kein Export"; color: Xar.muted; font-size: 11px; }
+    }
+
+    ResizeZone { direction: 4; x: 5px; y: 0px; width: parent.width - 10px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 5; x: 5px; y: parent.height - 5px; width: parent.width - 10px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 6; x: 0px; y: 5px; width: 5px; height: parent.height - 10px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 7; x: parent.width - 5px; y: 5px; width: 5px; height: parent.height - 10px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 8; x: 0px; y: 0px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 9; x: parent.width - 5px; y: 0px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 10; x: 0px; y: parent.height - 5px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+    ResizeZone { direction: 11; x: parent.width - 5px; y: parent.height - 5px; width: 5px; height: 5px; resize(d) => {root.window-command(d);} }
+}
