@@ -2,11 +2,12 @@
 
 Start with the [shared RendoXar agent rules](https://github.com/RendoXar/RendoXar/blob/main/AGENTS.md). Read this file next; linked details only for the task.
 
-## Current milestone (16 December 2026)
-- Source version 0.8.0: Slint software-rendered product integration. The published baseline is v0.7.0 (egui) until the next draft is explicitly published. Check actual branch, HEAD, CI and release before any task.
-- Port run [49713392497](https://github.com/RendoXar/ImageXar/actions/runs/49713392497) passed 63/63 tests, strict Clippy and the locked software-only graph. The owner successfully imported, cropped, checked and converted an image with collision-safe numbering; update search returned current. Reported Task Manager readings fell from about 55 MB on the previous renderer to about 5 MB after work in the port. These are practical observations, not exhaustive native acceptance or a general memory guarantee.
-- The owner approved final integration and elected to exercise the update in normal release use rather than repeat a separate isolated rollback pass for this transition. The existing automated safety tests remain mandatory. Native Slint rollback acceptance is explicitly deferred, not passed. The first update from 0.7.0 still uses its helper.
-- See [Slint port record](docs/SLINT-PORT.md) for evidence and remaining limits. No new renderer diagnostics or unrelated refactoring. Final integrated build and draft publication status must be verified.
+## Current milestone — 0.8.0 released (16 December 2026)
+- [v0.8.0 — THE SLINT UPDATE](https://github.com/RendoXar/ImageXar/releases/tag/v0.8.0) is public since 05:28 CET. Release source 9862102761dd5eca2b03911fa79a1471c7f645d0 promoted to main after [CI 49717894787](https://github.com/RendoXar/ImageXar/actions/runs/49717894787): 64/64 tests, strict Clippy, locked software-only graph, EXE/ZIP and SHA256SUMS.txt; 3m37s including draft. Main follow-up run 49718480710 was in progress at handoff.
+- Slint 1.17.1 / winit / software renderer, one root manifest, canonical ImageXar.exe and preferences, optional verified updater. The old egui and transitional target are retired.
+- Owner accepted renderer and demonstrated import, thumbnails, crop, review, collision-safe export and update check in the development candidate. Reported Task Manager readings about 55 MB previously and 5 MB after work in Slint; not matched private-commit measurements or a final-release benchmark.
+- Owner deferred separate native Slint rollback acceptance in favor of normal live updating. Automated safety tests passed, actual public 0.7.0 to 0.8.0 update success is not yet reported. Older version supplies the helper. Full native archive/multi-output/retry and DPI/language coverage not established. No more renderer diagnostics without a concrete defect.
+- [Final release evidence](docs/SLINT-PORT.md#final-release-evidence--16-december-2026) supersedes transitional status. Public profile and README presentation belong to Chaotic Documentation Studio. Use release, release notes, README/README.de and technical evidence; distinguish observations from guarantees.
 
 ## Product contract
 Standalone Windows x64, Rust/Slint (winit/software), local image conversion, resize and batch export. Workflow: images → outputs → required manual crops → review → explicit conversion → results. Automatic output skips required crop; optional preview is available. Profiles/locations are management views, not mandatory stages.
