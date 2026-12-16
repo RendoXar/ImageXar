@@ -1,6 +1,7 @@
 //! SEAMLESS controller. The existing Job, preflight and execution modules
 //! remain authoritative; development preferences are isolated from the release.
 mod workflow;
+mod updates;
 use crate::{FileRow, MainWindow, ProfileRow};
 use image::DynamicImage;
 use imagexar::{
@@ -189,13 +190,15 @@ pub struct Controller {
     prefs_writable: bool,
     archive_requested: bool,
     retry_consent: bool,
+    updates: updates::Updates,
     #[cfg(windows)]
     pending: Option<PendingDialog>,
 }
 
 impl Controller {
     pub fn attach(ui: &MainWindow) -> Rc<RefCell<Self>> {
-        let (prefs, error) = match Preferences::load_development() {
+        let loaded = if updates::DEVELOPMENT { Preferences::load_development() } else { Preferences::load() };
+        let (prefs, error) = match loaded {
             Ok(prefs) => (prefs, None),
             Err(error) => (Preferences::default(), Some(error.to_string())),
         };
@@ -245,6 +248,7 @@ impl Controller {
             prefs_writable,
             archive_requested: false,
             retry_consent: false,
+            updates: updates::Updates::default(),
             #[cfg(windows)]
             pending: None,
         }));
@@ -287,6 +291,7 @@ impl Controller {
                 ui.set_english(english);
                 state.render_profiles(&ui);
                 state.render_locations(&ui);
+                state.render_updates();
                 state.status(t(english, "Lokale Verarbeitung", "Local processing"));
             }
             state.save_preferences();
@@ -312,6 +317,7 @@ impl Controller {
         let state = controller.clone();
         ui.on_navigate(move |page| state.borrow_mut().navigate(page));
         workflow::attach(ui, &controller);
+        updates::attach(ui, &controller);
         #[cfg(windows)]
         {
             let state = controller.clone();
@@ -320,7 +326,13 @@ impl Controller {
         // Preserve the OS's PathBuf (including non-UTF8 paths) rather than
         // converting dropped files into strings and reparsing them.
         let state = Rc::downgrade(&controller);
+        let ready_ui = ui.as_weak();
+        let mut first_redraw = true;
         ui.window().on_winit_window_event(move |_, event| {
+            if first_redraw && matches!(event, winit::event::WindowEvent::RedrawRequested) {
+                first_redraw = false;
+                let _ = ready_ui.upgrade_in_event_loop(|ui| ui.invoke_ui_ready());
+            }
             if let Some(state) = state.upgrade() {
                 match event {
                     winit::event::WindowEvent::DroppedFile(path) => {
@@ -353,6 +365,7 @@ impl Controller {
             state.render_profiles(ui);
             state.render_locations(ui);
             state.render_workflow(ui);
+            state.render_updates();
             if let Some(error) = error {
                 state.status(error);
             } else {

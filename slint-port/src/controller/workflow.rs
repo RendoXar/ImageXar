@@ -161,11 +161,7 @@ pub(super) fn attach(ui: &MainWindow, controller: &Rc<RefCell<Controller>>) {
 
 impl Controller {
     pub(super) fn save_preferences(&self) {
-        if !self.prefs_writable {
-            self.status(t(self.prefs.english, "Einstellungen konnten nicht geladen werden – Speichern gesperrt.", "Settings could not be loaded – saving blocked."));
-            return;
-        }
-        if let Err(error) = self.prefs.save_development() {
+        if let Err(error) = self.persist_preferences() {
             self.status(error.to_string());
         }
     }
@@ -274,7 +270,7 @@ impl Controller {
                 }
                 self.invalidate_check();
                 self.render_files(&ui);
-                self.status(format!("{count} {}", t(self.prefs.english, "Bilder hinzugefügt", "images added")));
+                self.status(format!("{count} {}", if count == 1 { t(self.prefs.english, "Bild hinzugefügt", "image added") } else { t(self.prefs.english, "Bilder hinzugefügt", "images added") }));
             }
             Err(error) => self.status(error.to_string()),
         }
@@ -974,7 +970,8 @@ impl Controller {
         prefs.initialize_export_mode();
         // Only the isolated development preferences are replaced. No originals,
         // output files, productive settings or program files are touched.
-        if let Err(error) = prefs.save_development() {
+        let saved = if updates::DEVELOPMENT { prefs.save_development() } else { prefs.save() };
+        if let Err(error) = saved {
             self.status(error.to_string());
             return;
         }
@@ -996,7 +993,8 @@ impl Controller {
         self.render_files(&ui);
         self.render_locations(&ui);
         self.render_workflow(&ui);
-        self.status("Entwicklungseinstellungen zurückgesetzt.");
+        self.render_updates();
+        self.status(t(self.prefs.english, "Einstellungen zurückgesetzt.", "Settings reset."));
     }
 }
 

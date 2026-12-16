@@ -6,6 +6,7 @@ mod chrome;
 mod native_dialog;
 mod theme;
 mod updater;
+mod updater_core;
 
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]

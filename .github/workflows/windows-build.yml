@@ -165,6 +165,27 @@ jobs:
         run: throw "Slint port is not a release candidate"
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Slint dependency cache context
+        id: slint_cache_context
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "cargo_home=$cargoHome" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Restore Slint dependency cache
+        id: slint_cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.slint_cache_context.outputs.cargo_home }}/registry
+            slint-port/target/debug/.fingerprint
+            slint-port/target/debug/build
+            slint-port/target/debug/deps
+            slint-port/target/release/.fingerprint
+            slint-port/target/release/build
+            slint-port/target/release/deps
+          key: imagexar-slint-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.slint_cache_context.outputs.image }}-${{ hashFiles('slint-port/Cargo.lock', 'slint-port/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config', 'slint-port/.cargo/config.toml', 'slint-port/.cargo/config') }}
       - name: Verify pinned port lockfile
         working-directory: slint-port
         shell: pwsh
@@ -202,3 +223,28 @@ jobs:
           path: slint-dist/
           if-no-files-found: error
           retention-days: 7
+      - name: Prepare Slint dependency-only cache
+        id: slint_cache_prepare
+        if: steps.slint_cache.outcome == 'success' && steps.slint_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        working-directory: slint-port
+        shell: pwsh
+        run: |
+          cargo clean --locked -p imagexar-slint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clean --locked -p imagexar-slint --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save Slint dependency cache
+        if: steps.slint_cache_prepare.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.slint_cache_context.outputs.cargo_home }}/registry
+            slint-port/target/debug/.fingerprint
+            slint-port/target/debug/build
+            slint-port/target/debug/deps
+            slint-port/target/release/.fingerprint
+            slint-port/target/release/build
+            slint-port/target/release/deps
+          key: ${{ steps.slint_cache.outputs.cache-primary-key }}

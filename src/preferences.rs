@@ -274,7 +274,12 @@ impl Preferences {
         }
         match fs::read(&path) {
             Ok(bytes) => Self::parse(&bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::load_read_only(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut prefs = Self::load_read_only()?;
+                // Do not inherit a startup network request from production.
+                prefs.auto_update = false;
+                Ok(prefs)
+            }
             Err(e) => Err(e.into()),
         }
     }

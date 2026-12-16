@@ -118,8 +118,13 @@ component ProfileCard inherits Rectangle {
     background: root.profile-data.active ? Xar.panel : Xar.window;
     HorizontalLayout {
         x: 8px; y: 5px; width: parent.width - 16px; height: 30px; spacing: 8px;
-        Action {
-            label: root.multi ? (root.profile-data.active ? "☑" : "☐") : (root.profile-data.active ? "●" : "○");
+        if root.multi: CheckBox {
+            width: 32px; checked: root.profile-data.active; enabled: root.enabled;
+            text: ""; accessible-label: root.profile-data.name;
+            toggled => {root.changed(); self.checked = root.profile-data.active;}
+        }
+        if !root.multi: Action {
+            label: root.profile-data.active ? "●" : "○";
             width: 32px; height: 28px; flat: true; enabled: root.enabled; selected: root.profile-data.active;
             clicked => {root.changed();}
         }
@@ -270,6 +275,19 @@ export component MainWindow inherits Window {
     in property <string> output-folder;
     in property <string> archive-folder;
     in-out property <bool> settings-open: false;
+    in property <int> update-phase: 0;
+    in property <string> update-text;
+    in property <string> update-version;
+    in property <bool> update-auto: false;
+    in property <bool> update-auto-allowed: false;
+    in property <bool> update-candidate: true;
+    callback ui-ready();
+    callback update-check();
+    callback update-download();
+    callback update-finished();
+    callback update-discard();
+    callback update-automatic(bool);
+    callback update-install();
     callback pick(int);
     callback select-image(int);
     callback clear();
@@ -575,7 +593,12 @@ export component MainWindow inherits Window {
                 height: 32px; spacing: 8px;
                 Label {text: "/"; color: Xar.cyan; font-size: 16px; font-weight: 700;}
                 Label {text: "by RendoXar"; font-size: 12px; font-weight: 700;}
-                Action {label: root.english ? "Settings" : "Einstellungen"; flat: true; width: 106px; enabled: root.editable; clicked => {root.settings-open = true;}}
+                Action {
+                    label: root.update-phase == 3 || root.update-phase == 5 ? (root.english ? "Update available" : "Update verfügbar") : (root.english ? "Settings" : "Einstellungen");
+                    flat: true; width: 126px; enabled: root.editable;
+                    selected: root.update-phase == 3 || root.update-phase == 5;
+                    clicked => {root.settings-open = true;}
+                }
                 Rectangle {horizontal-stretch: 1;}
                 if root.busy && !root.executing: Label {text: "…"; color: Xar.cyan;}
                 if root.page == 1 || root.page == 2 || root.page == 5: Action {label: root.english ? "Back" : "Zurück"; flat: true; width: 70px; enabled: root.editable; clicked => {root.back();}}
@@ -599,7 +622,7 @@ export component MainWindow inherits Window {
         background: #00000066;
         TouchArea {}
         Rectangle {
-            width: min(500px, parent.width - 40px); height: 298px;
+            width: min(520px, parent.width - 40px); height: min(450px, parent.height - 44px);
             background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 8px;
             TouchArea {}
             VerticalLayout {
@@ -612,7 +635,36 @@ export component MainWindow inherits Window {
                     Action {label: "English"; selected: root.english; horizontal-stretch: 1; clicked => {root.language-changed(true);}}
                 }
                 Label {text: root.english ? "Software update" : "Softwareaktualisierung"; color: Xar.cyan; font-weight: 700; height: 22px;}
-                Label {text: root.english ? "Installed version: 0.7.0 · development. Updater installation is disabled in this candidate." : "Installierte Version: 0.7.0 · Entwicklung. Updateinstallation ist in diesem Kandidaten deaktiviert."; color: Xar.muted; font-size: 11px; height: 34px; wrap: word-wrap;}
+                Label {text: (root.english ? "Installed version: " : "Installierte Version: ") + root.update-version; height: 20px;}
+                CheckBox {
+                    text: root.english ? "Check for updates on launch" : "Beim Programmstart nach Updates suchen";
+                    checked: root.update-auto; enabled: root.update-auto-allowed;
+                    toggled => {root.update-automatic(self.checked); self.checked = root.update-auto;}
+                }
+                Label {
+                    text: root.update-text; font-size: 12px; height: 40px; wrap: word-wrap; overflow: elide;
+                    color: root.update-phase == 6 ? Xar.error : (root.update-phase == 2 || root.update-phase == 5 ? Xar.success : Xar.muted);
+                }
+                HorizontalLayout {
+                    height: 32px; spacing: 8px;
+                    Action {
+                        label: root.english ? "Check for updates" : "Nach Updates suchen";
+                        width: 162px; enabled: root.update-phase != 1 && root.update-phase != 4 && root.update-phase != 5;
+                        clicked => {root.update-check();}
+                    }
+                    if root.update-phase == 3: Action {label: root.english ? "Download" : "Herunterladen"; width: 122px; clicked => {root.update-download();}}
+                    if root.update-phase == 5 && !root.update-candidate: Action {
+                        label: root.english ? "Install & restart" : "Installieren & neu starten"; width: 170px; primary: true;
+                        enabled: root.page == 0 && root.files.length == 0 && !root.busy && root.update-auto-allowed;
+                        clicked => {root.update-install();}
+                    }
+                    if root.update-phase == 5: Action {label: root.english ? "Discard" : "Verwerfen"; width: 94px; clicked => {root.update-discard();}}
+                    Rectangle {horizontal-stretch: 1;}
+                }
+                Label {
+                    text: root.update-candidate ? (root.english ? "Development candidate: check and verify only. Installation is locked." : "Entwicklungskandidat: Suche und Prüfung möglich. Installation gesperrt.") : (root.english ? "Published releases only. Installation requires approval and an empty job." : "Nur öffentliche Releases. Installation nach Zustimmung bei leerem Auftrag.");
+                    color: Xar.muted; font-size: 11px; height: 34px; wrap: word-wrap;
+                }
                 if !root.reset-confirm: Action {label: root.english ? "Reset development settings" : "Entwicklungseinstellungen zurücksetzen"; enabled: !root.busy; horizontal-stretch: 1; clicked => {root.reset-confirm = true;}}
                 if root.reset-confirm: HorizontalLayout {
                     height: 32px;

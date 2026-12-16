@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod controller;
+#[path = "../../src/updater_core.rs"]
+mod updater_core;
 #[cfg(windows)]
 #[path = "../../src/native_dialog.rs"]
 mod native_dialog;
@@ -11,6 +13,9 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     native_dialog::helper_mode();
+    if updater_core::helper_mode() {
+        return Ok(());
+    }
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
