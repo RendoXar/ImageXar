@@ -397,11 +397,18 @@ mod tests{
         if mode=="ready"{
             let path=std::env::var_os("XAR_TEST_READY").unwrap();
             write_new(Path::new(&path),b"ready").unwrap();
+        }else if mode=="exit"{
+            let path=std::env::var_os("XAR_TEST_READY").unwrap();
+            write_new(&Path::new(&path).with_file_name("fixture-started"),b"started").unwrap();
         }
         if mode!="exit"{thread::sleep(Duration::from_secs(30));}
     }
     fn test_child(mode:&str,ready:&Path)->std::process::Child{
-        Command::new(std::env::current_exe().unwrap()).args(["--exact",concat!(module_path!(), "::child_fixture"),"--nocapture"])
+        // libtest lists module paths without the leading crate name.
+        // Both GUI adapters compile this module into differently named crates.
+        let (_,module)=module_path!().split_once("::").expect("nested test module");
+        let fixture=format!("{module}::child_fixture");
+        Command::new(std::env::current_exe().unwrap()).args(["--exact",fixture.as_str(),"--nocapture"])
             .env("XAR_TEST_CHILD_MODE",mode).env("XAR_TEST_READY",ready)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap()
     }
@@ -411,6 +418,11 @@ mod tests{
         let result=wait_for_start(&mut child,&ready,Duration::from_secs(10));
         stop_child(&mut child).unwrap();
         assert_eq!(result.unwrap(),Startup::Exited);
+        // A nonmatching --exact filter also exits successfully; prove the
+        // intended child fixture actually ran before accepting this result.
+        assert_eq!(fs::read(dir.join("fixture-started")).unwrap(),b"started");
+        assert!(absent(&ready));
+        fs::remove_file(dir.join("fixture-started")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
     #[test]fn detects_timeout_and_stops_only_launched_child(){
