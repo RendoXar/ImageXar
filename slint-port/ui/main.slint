@@ -1,4 +1,7 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ListView, CheckBox, ComboBox } from "std-widgets.slint";
+
+export struct FileRow { name: string, detail: string }
+export struct ProfileRow { name: string, detail: string, active: bool, manual: bool }
 
 global Xar {
     out property <color> window: #11171c;
@@ -9,6 +12,8 @@ global Xar {
     out property <color> title: #f5f8fa;
     out property <color> cyan: #1ecfee;
     out property <color> muted: #9aa8b2;
+    out property <color> success: #6bdd82;
+    out property <color> warning: #c5a36b;
 }
 
 component Label inherits Text {
@@ -18,21 +23,30 @@ component Action inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     in property <bool> primary: false;
+    in property <bool> flat: false;
+    in property <image> symbol;
+    in property <bool> icon-only: false;
+    in property <bool> selected: false;
     callback clicked;
     min-width: 32px; height: 32px;
     horizontal-stretch: 0; vertical-stretch: 0;
-    border-radius: 6px; border-width: 1px;
-    border-color: touch.has-hover || keys.has-focus || root.primary ? Xar.cyan : Xar.border;
-    background: root.primary && root.enabled ? Xar.cyan : (touch.has-hover && root.enabled ? #233039 : #1d242a);
+    border-radius: 6px; border-width: root.flat && !keys.has-focus ? 0px : 1px;
+    border-color: root.enabled && (touch.has-hover || keys.has-focus || root.primary) ? Xar.cyan : Xar.border;
+    background: root.primary && root.enabled ? Xar.cyan : (touch.has-hover && root.enabled ? #233039 : (root.flat ? transparent : #1d242a));
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled {root.clicked();} }
     forward-focus: keys;
-    Label {
+    if !root.icon-only: Label {
         text: root.label; font-size: 13px;
-        color: !root.enabled ? Xar.muted : (root.primary ? #04161e : Xar.text);
+        color: !root.enabled ? Xar.muted : (root.primary ? #04161e : (root.selected ? Xar.cyan : Xar.text));
         horizontal-alignment: center;
+        font-weight: root.primary ? 700 : 400;
+    }
+    if root.icon-only: Image {
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        width: 16px; height: 16px; source: root.symbol; colorize: touch.has-hover ? Xar.cyan : Xar.text;
     }
     touch := TouchArea { enabled: root.enabled; clicked => {keys.focus();root.clicked();} }
     keys := FocusScope {
@@ -42,6 +56,74 @@ component Action inherits Rectangle {
             return reject;
         }
     }
+}
+component Step inherits Label {
+    in property <int> number;
+    in property <int> current;
+    in property <string> label;
+    in property <bool> management;
+    text: (root.number < root.current ? "✓  " : "0" + (root.number + 1) + "  ") + root.label;
+    font-weight: 700;
+    color: root.number == root.current && !root.management ? Xar.cyan : (root.number < root.current ? Xar.success : Xar.muted);
+    horizontal-stretch: 0;
+}
+component FileCard inherits Rectangle {
+    in property <FileRow> row;
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <image> thumbnail;
+    in property <bool> has-thumbnail;
+    callback clicked;
+    height: 60px; border-radius: 7px; border-width: 1px;
+    border-color: root.selected || keys.has-focus ? Xar.cyan : Xar.border;
+    background: root.selected || hit.has-hover ? #19262d : #181e23;
+    accessible-role: button;
+    accessible-label: root.row.name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {if root.enabled {root.clicked();}}
+    forward-focus: keys;
+    Rectangle {
+        x: 8px; y: 8px; width: 62px; height: 44px;
+        background: Xar.field; border-radius: 4px;
+        if root.has-thumbnail: Image {
+            width: parent.width - 6px; height: parent.height - 6px;
+            source: root.thumbnail; image-fit: contain;
+        }
+        if !root.has-thumbnail: Image {
+            width: 22px; height: 22px; source: @image-url("image.svg"); colorize: Xar.muted;
+        }
+    }
+    Label { x: 79px; y: 8px; width: parent.width - 90px; height: 22px; text: root.row.name; font-size: 13px; overflow: elide; color: Xar.title; }
+    Label { x: 79px; y: 31px; width: parent.width - 90px; height: 20px; text: root.row.detail; font-size: 11px; color: Xar.muted; overflow: elide; }
+    hit := TouchArea { enabled: root.enabled; clicked => {keys.focus();root.clicked();} }
+    keys := FocusScope {
+        x: 0px; y: 0px; width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => {if event.text == " " || event.text == "\n" {root.clicked();return accept;} return reject;}
+    }
+}
+component ProfileCard inherits Rectangle {
+    in property <ProfileRow> row;
+    in property <bool> enabled;
+    in property <bool> multi;
+    in property <bool> english;
+    callback changed;
+    height: 68px; border-radius: 6px; border-width: 1px;
+    border-color: root.row.active ? Xar.border : #232b31;
+    background: root.row.active ? Xar.panel : Xar.window;
+    HorizontalLayout {
+        x: 8px; y: 5px; width: parent.width - 16px; height: 30px; spacing: 8px;
+        Action {
+            label: root.multi ? (root.row.active ? "☑" : "☐") : (root.row.active ? "●" : "○");
+            width: 32px; height: 28px; flat: true; enabled: root.enabled; selected: root.row.active;
+            clicked => {root.changed();}
+        }
+        Label { text: root.row.name; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
+        if root.row.active: Label {
+            text: root.row.manual ? (root.english ? "Crops pending" : "Zuschnitte offen") : (root.english ? "Automatic" : "Automatisch");
+            font-size: 11px; color: root.row.manual ? Xar.warning : Xar.muted;
+        }
+    }
+    Label {x: 48px; y: 37px; width: parent.width - 56px; height: 20px; text: root.row.detail; font-size: 11px; color: Xar.muted; overflow: elide;}
 }
 component ResizeZone inherits TouchArea {
     in property <int> direction;
@@ -65,16 +147,41 @@ export component MainWindow inherits Window {
     min-width: 760px; min-height: 560px;
     no-frame: true; background: Xar.window;
     default-font-family: "Segoe UI"; default-font-size: 14px;
-    in property <[string]> names;
+    in property <[FileRow]> files;
+    in property <[ProfileRow]> profiles;
+    in property <[string]> active-profiles;
     in property <int> selected: -1;
+    in property <int> page: 0;
+    in property <int> stage: 0;
+    in property <bool> english: false;
+    in property <bool> recursive: false;
+    in property <bool> multi: true;
+    in property <int> planned: 0;
+    in property <int> pending-crops: 0;
+    in property <int> preview-choice: -1;
+    in property <bool> preview-ready: false;
+    in property <bool> drop-hovered: false;
     in property <bool> busy: false;
     in property <image> original;
     in property <image> output;
     in property <string> detail;
-    in property <string> status: "Keine Bilder ausgewählt.";
-    callback pick(bool);
+    in property <string> format: "WebP";
+    in property <string> status;
+    in property <string> output-folder;
+    in property <string> archive-folder;
+    in-out property <bool> settings-open: false;
+    callback pick(int);
     callback select-image(int);
     callback clear();
+    callback remove();
+    callback recursive-changed(bool);
+    callback language-changed(bool);
+    callback output-mode(bool);
+    callback toggle-profile(int);
+    callback preview-profile(int);
+    callback refresh-preview();
+    callback preview-finished();
+    callback navigate(int);
     callback dialog-finished();
     callback window-command(int);
 
@@ -85,7 +192,7 @@ export component MainWindow inherits Window {
             x: 50px; y: 0px; height: 44px; width: parent.width - 180px; spacing: 0px;
             Label { text: "Image"; font-size: 22px; font-weight: 700; color: Xar.title; }
             Label { text: "Xar"; font-size: 22px; font-weight: 700; color: Xar.cyan; }
-            Label { text: "   Software-Rendering · Entwicklung"; font-size: 11px; color: Xar.muted; horizontal-stretch: 1; }
+            Label { text: "   v0.7.0 · Slint " + (root.english ? "development" : "Entwicklung"); font-size: 11px; color: Xar.muted; horizontal-stretch: 1; }
         }
         TouchArea {
             x: 0px; y: 0px; width: parent.width - 112px; height: parent.height;
@@ -104,57 +211,209 @@ export component MainWindow inherits Window {
         }
         HorizontalLayout {
             x: parent.width - 108px; y: 9px; width: 102px; height: 26px; spacing: 2px;
-            Action { label: "−"; width: 32px; height: 25px; clicked => {root.window-command(0);} }
-            Action { label: "□"; width: 32px; height: 25px; clicked => {root.window-command(1);} }
-            Action { label: "×"; width: 32px; height: 25px; clicked => {root.window-command(2);} }
+            Action { label: root.english ? "Minimize" : "Minimieren"; icon-only: true; flat: true; symbol: @image-url("minimize.svg"); width: 32px; height: 25px; clicked => {root.window-command(0);} }
+            Action { label: root.english ? "Maximize / restore" : "Maximieren / Wiederherstellen"; icon-only: true; flat: true; symbol: root.maximized ? @image-url("restore.svg") : @image-url("maximize.svg"); width: 32px; height: 25px; clicked => {root.window-command(1);} }
+            Action { label: root.english ? "Close" : "Schließen"; icon-only: true; flat: true; symbol: @image-url("close.svg"); width: 32px; height: 25px; clicked => {root.window-command(2);} }
         }
     }
-    VerticalLayout {
-        x: 16px; y: 54px; width: parent.width - 32px; height: parent.height - 108px;
-        spacing: 9px;
+    navigation := Rectangle {
+        x: 12px; y: 46px; width: parent.width - 24px; height: 32px;
         HorizontalLayout {
-            height: 32px;
-            Label { text: "Bilder"; color: Xar.cyan; font-weight: 700; }
-            Label { text: "→"; color: Xar.muted; }
-            Label { text: "Ausgaben  →  Zuschnitt  →  Prüfung  →  Ergebnis"; color: Xar.muted; horizontal-stretch: 1; }
+            spacing: 8px;
+            Step {number: 0; current: root.stage; management: root.page >= 3; label: root.english ? "Images" : "Bilder";}
+            Label {text: "›"; color: Xar.border;}
+            Step {number: 1; current: root.stage; management: root.page >= 3; label: root.english ? "Outputs" : "Ausgaben";}
+            Label {text: "›"; color: Xar.border;}
+            Step {number: 2; current: root.stage; management: root.page >= 3; label: root.english ? "Crop" : "Zuschnitt";}
+            Label {text: "›"; color: Xar.border;}
+            Step {number: 3; current: root.stage; management: root.page >= 3; label: root.english ? "Review" : "Prüfung";}
+            Label {text: "›"; color: Xar.border;}
+            Step {number: 4; current: root.stage; management: root.page >= 3; label: root.english ? "Results" : "Ergebnis";}
+            Rectangle {horizontal-stretch: 1;}
+            Label {text: root.english ? "Manage" : "Verwaltung"; font-size: 11px; color: Xar.muted;}
+            Action {label: root.english ? "Profiles" : "Profile"; flat: true; width: 62px; selected: root.page == 3; enabled: !root.busy && !root.settings-open; clicked => {root.navigate(3);}}
+            Action {label: root.english ? "Locations" : "Speicherorte"; flat: true; width: 88px; selected: root.page == 4; enabled: !root.busy && !root.settings-open; clicked => {root.navigate(4);}}
         }
-        Label { text: "Welche Bilder möchtest du bearbeiten?"; font-size: 19px; font-weight: 700; height: 28px; }
-        HorizontalLayout {
-            height: 34px; spacing: 8px;
-            Action { label: "Bilder auswählen"; primary: true; width: 160px; enabled: !root.busy; clicked => {root.pick(false);} }
-            Action { label: "Ordner hinzufügen"; width: 160px; enabled: !root.busy; clicked => {root.pick(true);} }
-            Action { label: "Leeren"; width: 90px; enabled: !root.busy && root.names.length > 0; clicked => {root.clear();} }
-            Label { text: "\{root.names.length} Bilder"; color: Xar.muted; horizontal-stretch: 1; }
-        }
-        if root.names.length == 0: Rectangle {
-            vertical-stretch: 1; background: Xar.field; border-width: 1px; border-color: Xar.border; border-radius: 6px;
-            Label { text: "Bilder auswählen · lokaler Import"; color: Xar.muted; horizontal-alignment: center; }
-        }
-        if root.names.length > 0: ScrollView {
-            height: 102px; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
-            VerticalLayout {
-                alignment: start; spacing: 3px;
-                for name[index] in root.names: Rectangle {
-                    height: 30px; border-radius: 4px;
-                    background: index == root.selected ? #14343e : Xar.panel;
-                    Label { x: 8px; width: parent.width - 16px; text: name; overflow: elide; }
-                    TouchArea { enabled: !root.busy; clicked => {root.select-image(index);} }
+    }
+
+    workspace := Rectangle {
+        x: 16px; y: 86px; width: parent.width - 32px; height: max(0px, footer.y - self.y - 8px);
+        if root.page == 0: VerticalLayout {
+            spacing: 9px;
+            Label {text: root.english ? "Which images do you want to process?" : "Welche Bilder möchtest du bearbeiten?"; font-size: 19px; font-weight: 700; color: Xar.title; height: 26px;}
+            Label {text: root.english ? "\{root.files.length} images" : "\{root.files.length} Bilder"; color: Xar.muted; height: 18px;}
+            Rectangle {
+                height: 106px; border-radius: 8px;
+                background: zone.has-hover || root.drop-hovered ? #0f2931 : Xar.field;
+                Image {width: parent.width; height: parent.height; source: @image-url("drop-border.svg"); image-fit: fill;}
+                Image {x: (parent.width - 28px)/2; y: 14px; width: 28px; height: 28px; source: @image-url("upload.svg"); colorize: Xar.text;}
+                Label {y: 52px; height: 22px; text: root.english ? "Drop images here" : "Bilder hier ablegen"; color: Xar.title; horizontal-alignment: center;}
+                Label {y: 74px; height: 18px; text: root.english ? "or browse" : "oder auswählen"; font-size: 12px; color: Xar.muted; horizontal-alignment: center;}
+                accessible-role: button;
+                accessible-label: root.english ? "Browse images" : "Bilder auswählen";
+                accessible-action-default => {if !root.busy && !root.settings-open {root.pick(0);}}
+                forward-focus: zone-keys;
+                zone := TouchArea {enabled: !root.busy && !root.settings-open; clicked => {zone-keys.focus();root.pick(0);}}
+                zone-keys := FocusScope {
+                    x: 0px; y: 0px; width: 0px; height: 0px; enabled: !root.busy && !root.settings-open;
+                    key-pressed(event) => {if event.text == " " || event.text == "\n" {root.pick(0);return accept;} return reject;}
+                }
+            }
+            Action {label: root.english ? "Add folder" : "Ordner hinzufügen"; height: 34px; horizontal-stretch: 1; enabled: !root.busy && !root.settings-open; clicked => {root.pick(1);}}
+            CheckBox {
+                text: root.english ? "Include subfolders" : "Unterordner einbeziehen";
+                checked: root.recursive; enabled: !root.busy && !root.settings-open;
+                toggled => {root.recursive-changed(self.checked); self.checked = root.recursive;}
+            }
+            HorizontalLayout {
+                height: 32px; spacing: 8px;
+                Action {label: root.english ? "Remove" : "Entfernen"; width: 96px; enabled: root.selected >= 0 && !root.busy && !root.settings-open; clicked => {root.remove();}}
+                Action {label: root.english ? "Clear" : "Leeren"; width: 84px; enabled: root.files.length > 0 && !root.busy && !root.settings-open; clicked => {root.clear();}}
+                Rectangle {horizontal-stretch: 1;}
+            }
+            ListView {
+                vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                for row[index] in root.files: FileCard {
+                    row: row; selected: root.selected == index; enabled: !root.busy && !root.settings-open;
+                    thumbnail: root.original; has-thumbnail: root.selected == index && root.preview-ready;
+                    clicked => {root.select-image(index);}
                 }
             }
         }
-        if root.names.length > 0: HorizontalLayout {
-            vertical-stretch: 1; spacing: 10px;
-            PreviewPane { label: "Original"; picture: root.original; horizontal-stretch: 1; }
-            PreviewPane { label: "Ausgabe · WebP"; picture: root.output; horizontal-stretch: 1; }
+        if root.page == 1: VerticalLayout {
+            spacing: 9px;
+            Label {text: root.english ? "What do you want to create?" : "Welche Ausgaben möchtest du erstellen?"; color: Xar.title; font-size: 19px; font-weight: 700; height: 26px;}
+            HorizontalLayout {
+                height: 32px;
+                Action {label: (root.multi ? "○  " : "●  ") + (root.english ? "Single output" : "Einzelausgabe"); flat: true; selected: !root.multi; width: 155px; enabled: !root.busy && !root.settings-open; clicked => {root.output-mode(false);}}
+                Action {label: (root.multi ? "●  " : "○  ") + (root.english ? "Multiple outputs" : "Mehrfachausgabe"); flat: true; selected: root.multi; width: 175px; enabled: !root.busy && !root.settings-open; clicked => {root.output-mode(true);}}
+                Rectangle {horizontal-stretch: 1;}
+            }
+            Label {text: root.english ? "Select output profiles. Changes apply only to this development session." : "Wähle die Ausgabeprofile. Änderungen gelten nur für diese Entwicklungssitzung."; font-size: 11px; color: Xar.muted; height: 20px; overflow: elide;}
+            ListView {
+                vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                for profile[index] in root.profiles: ProfileCard {
+                    row: profile; english: root.english; multi: root.multi; enabled: !root.busy && !root.settings-open;
+                    changed => {root.toggle-profile(index);}
+                }
+            }
+            HorizontalLayout {
+                height: 26px;
+                Label {text: root.english ? "\{root.planned} planned outputs" : "\{root.planned} Ausgaben geplant"; font-size: 18px; font-weight: 700; color: Xar.title;}
+                if root.pending-crops > 0: Label {text: root.english ? "\{root.pending-crops} crops required" : "\{root.pending-crops} Zuschnitte erforderlich"; color: Xar.warning;}
+                Rectangle {horizontal-stretch: 1;}
+            }
+            Action {label: root.english ? "Review outputs in preview" : "Ausgaben in der Vorschau ansehen"; flat: true; width: 240px; enabled: root.planned > 0 && !root.busy && !root.settings-open; clicked => {root.navigate(2);}}
         }
-        if root.detail != "": Label { text: root.detail; height: 22px; color: Xar.muted; overflow: elide; }
+        if root.page == 2: VerticalLayout {
+            spacing: 9px;
+            HorizontalLayout {
+                height: 32px;
+                Label {text: root.english ? "Prepare images and crops" : "Bilder und Ausschnitte vorbereiten"; font-size: 19px; color: Xar.title; font-weight: 700; horizontal-stretch: 1; overflow: elide;}
+                Action {label: root.english ? "Refresh preview" : "Vorschau aktualisieren"; width: 164px; enabled: !root.busy && !root.settings-open; clicked => {root.refresh-preview();}}
+            }
+            Label {text: root.selected >= 0 && root.selected < root.files.length ? "\{root.selected+1} / \{root.files.length}  ·  " + root.files[root.selected].name : ""; color: Xar.muted; font-size: 11px; height: 18px; overflow: elide;}
+            HorizontalLayout {
+                height: 32px; spacing: 8px;
+                Label {text: root.english ? "Output profile" : "Ausgabeprofil";}
+                ComboBox {
+                    model: root.active-profiles; current-index: root.preview-choice; width: 220px;
+                    enabled: !root.busy && !root.settings-open;
+                    selected(value) => {root.preview-profile(self.current-index);}
+                }
+                Label {text: root.english ? "Preview · development" : "Vorschau · Entwicklung"; color: Xar.muted; font-size: 11px;}
+                Rectangle {horizontal-stretch: 1;}
+            }
+            HorizontalLayout {
+                vertical-stretch: 1; spacing: 10px;
+                PreviewPane {label: "Original"; picture: root.original; horizontal-stretch: 1;}
+                PreviewPane {label: (root.english ? "Output · " : "Ausgabe · ") + root.format; picture: root.output; horizontal-stretch: 1;}
+            }
+            Label {text: root.detail; height: 24px; color: Xar.muted; overflow: elide;}
+            HorizontalLayout {
+                height: 44px; spacing: 8px;
+                Action {label: "‹"; width: 32px; height: 42px; enabled: root.selected > 0 && !root.busy && !root.settings-open; clicked => {root.select-image(root.selected - 1);}}
+                for offset in 5: Action {
+                    property <int> image-index: max(0, root.selected - 2) + offset;
+                    visible: self.image-index < root.files.length;
+                    label: "\{self.image-index+1}"; width: 54px; height: 42px; selected: root.selected == self.image-index; enabled: !root.busy && !root.settings-open && self.image-index < root.files.length;
+                    clicked => {root.select-image(self.image-index);}
+                }
+                Action {label: "›"; width: 32px; height: 42px; enabled: root.selected+1 < root.files.length && !root.busy && !root.settings-open; clicked => {root.select-image(root.selected + 1);}}
+                Label {text: "\{root.selected+1}/\{root.files.length}"; font-size: 11px; color: Xar.muted; horizontal-stretch: 1;}
+            }
+        }
+        if root.page == 3: VerticalLayout {
+            spacing: 9px;
+            Label {text: root.english ? "Saved profiles" : "Gespeicherte Profile"; font-size: 19px; font-weight: 700; color: Xar.title; height: 26px;}
+            Label {text: root.english ? "Templates loaded read-only from your existing settings." : "Vorlagen werden aus deinen vorhandenen Einstellungen nur gelesen."; font-size: 13px; height: 22px; overflow: elide;}
+            ListView {
+                vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                for profile[index] in root.profiles: Rectangle {
+                    height: 56px; border-radius: 6px; background: Xar.panel; border-color: Xar.border; border-width: 1px;
+                    Label {x: 10px; y: 4px; width: parent.width - 20px; height: 24px; text: profile.name; font-weight: 700; overflow: elide;}
+                    Label {x: 10px; y: 28px; width: parent.width - 20px; height: 20px; text: profile.detail; font-size: 11px; color: Xar.muted; overflow: elide;}
+                }
+            }
+            Action {label: root.english ? "Edit selection" : "Auswahl bearbeiten"; enabled: false; horizontal-stretch: 1;}
+            Action {label: root.english ? "+ New profile" : "+ Neues Profil"; enabled: false; horizontal-stretch: 1;}
+        }
+        if root.page == 4: VerticalLayout {
+            alignment: start; spacing: 9px;
+            Label {text: root.english ? "Locations" : "Speicherorte"; font-size: 19px; font-weight: 700; color: Xar.title; height: 26px;}
+            Label {text: root.english ? "Default output folder" : "Standard-Zielordner"; font-weight: 700; height: 24px;}
+            Action {label: root.output-folder; horizontal-stretch: 1; enabled: !root.busy && !root.settings-open; clicked => {root.pick(2);}}
+            Label {text: root.english ? "Originals folder" : "Originalordner"; font-weight: 700; height: 24px;}
+            Action {label: root.archive-folder; horizontal-stretch: 1; enabled: !root.busy && !root.settings-open; clicked => {root.pick(3);}}
+            Label {text: root.english ? "Folder choices apply only to this development session." : "Ordnerauswahl gilt nur für diese Entwicklungssitzung."; font-size: 11px; color: Xar.muted; height: 22px;}
+        }
     }
-    HorizontalLayout {
-        x: 16px; y: parent.height - 42px; width: parent.width - 32px; height: 32px; spacing: 8px;
-        Label { text: "/"; color: Xar.cyan; font-weight: 700; }
-        Label { text: "by RendoXar"; font-size: 12px; font-weight: 700; }
-        Label { text: root.status; color: Xar.muted; horizontal-stretch: 1; overflow: elide; }
-        Label { text: "Nur Vorschau · kein Export"; color: Xar.muted; font-size: 11px; }
+    footer := Rectangle {
+        x: 12px; y: parent.height - 64px; width: parent.width - 24px; height: 56px;
+        VerticalLayout {
+            spacing: 3px;
+            HorizontalLayout {
+                height: 32px; spacing: 8px;
+                Label {text: "/"; color: Xar.cyan; font-size: 16px; font-weight: 700;}
+                Label {text: "by RendoXar"; font-size: 12px; font-weight: 700;}
+                Action {label: root.english ? "Settings" : "Einstellungen"; flat: true; width: 106px; enabled: !root.busy && !root.settings-open; clicked => {root.settings-open = true;}}
+                Rectangle {horizontal-stretch: 1;}
+                if root.busy: Label {text: "…"; color: Xar.cyan;}
+                if root.page == 1 || root.page == 2: Action {label: root.english ? "Back" : "Zurück"; flat: true; width: 70px; enabled: !root.busy && !root.settings-open; clicked => {root.navigate(root.page - 1);}}
+                if root.page == 0: Action {label: root.english ? "Next: outputs" : "Weiter zu Ausgaben"; width: 174px; primary: true; enabled: root.files.length > 0 && !root.busy && !root.settings-open; clicked => {root.navigate(1);}}
+                if root.page == 1: Action {label: root.pending-crops > 0 ? (root.english ? "Next: crop" : "Weiter zum Zuschnitt") : (root.english ? "Next: review" : "Weiter zur Prüfung"); width: 174px; primary: true; enabled: root.pending-crops > 0 && !root.busy && !root.settings-open; clicked => {root.navigate(2);}}
+                if root.page == 2: Action {label: root.pending-crops > 0 ? (root.english ? "Confirm crop" : "Ausschnitt bestätigen") : (root.english ? "Next: review" : "Weiter zur Prüfung"); width: 174px; primary: true; enabled: false;}
+                if root.page >= 3: Action {label: root.english ? "Return to job" : "Zurück zum Auftrag"; width: 174px; primary: true; enabled: !root.busy && !root.settings-open; clicked => {root.navigate(-1);}}
+            }
+            HorizontalLayout {
+                height: 20px;
+                Label {text: root.status; font-size: 11px; color: Xar.muted; overflow: elide; horizontal-stretch: 1;}
+                Label {text: root.english ? "Development · no export" : "Entwicklung · kein Export"; font-size: 11px; color: Xar.warning;}
+            }
+        }
+    }
+    if root.settings-open: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: #00000066;
+        TouchArea {}
+        Rectangle {
+            width: min(460px, parent.width - 40px); height: 210px;
+            background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 8px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 18px; spacing: 12px;
+                Label {text: root.english ? "Settings" : "Einstellungen"; font-size: 19px; font-weight: 700; color: Xar.title; height: 26px;}
+                Label {text: root.english ? "Language" : "Sprache"; height: 22px;}
+                HorizontalLayout {
+                    height: 32px;
+                    Action {label: "Deutsch"; selected: !root.english; horizontal-stretch: 1; clicked => {root.language-changed(false);}}
+                    Action {label: "English"; selected: root.english; horizontal-stretch: 1; clicked => {root.language-changed(true);}}
+                }
+                Label {text: root.english ? "Slint development · settings are not saved." : "Slint-Entwicklung · Einstellungen werden nicht gespeichert."; font-size: 11px; color: Xar.muted; wrap: word-wrap;}
+                Rectangle {vertical-stretch: 1;}
+                Action {label: root.english ? "Close" : "Schließen"; width: 120px; primary: true; clicked => {root.settings-open = false;}}
+            }
+        }
     }
 
     ResizeZone { direction: 4; x: 5px; y: 0px; width: parent.width - 10px; height: 5px; resize(d) => {root.window-command(d);} }

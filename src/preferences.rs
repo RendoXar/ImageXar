@@ -251,6 +251,18 @@ impl Preferences {
     pub fn load() -> Result<Self> {
         Self::load_from(Self::path()?, Self::legacy_path()?)
     }
+    /// Read the existing settings for an isolated development session without
+    /// migration, cleanup or writes to the released application's configuration.
+    pub fn load_read_only() -> Result<Self> {
+        for path in [Self::path()?, Self::legacy_path()?] {
+            match fs::read(path) {
+                Ok(bytes) => return Self::parse(&bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(Self::default())
+    }
     fn load_from(path: PathBuf, legacy: PathBuf) -> Result<Self> {
         if let Some(dir) = path.parent() {
             clean_stale(dir)?;

@@ -165,24 +165,13 @@ jobs:
         run: throw "Slint port is not a release candidate"
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Resolve first port lockfile
+      - name: Verify pinned port lockfile
         working-directory: slint-port
         shell: pwsh
         run: |
           rustup show active-toolchain
-          if (!(Test-Path Cargo.lock)) {
-            cargo generate-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
           cargo metadata --locked --format-version 1 --no-deps
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Preserve resolved port lockfile
-        uses: actions/upload-artifact@v4
-        with:
-          name: ImageXar-Slint-lock
-          path: slint-port/Cargo.lock
-          if-no-files-found: error
-          retention-days: 7
       - name: Verify software-only graph
         working-directory: slint-port
         shell: pwsh
