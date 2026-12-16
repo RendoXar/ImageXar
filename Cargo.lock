@@ -2272,7 +2272,7 @@ checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
 
 [[package]]
 name = "imagexar"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "image",
  "raw-window-handle",

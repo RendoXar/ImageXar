@@ -28,7 +28,6 @@ const IMAGES: i32 = 0;
 const OUTPUTS: i32 = 1;
 const PREVIEW: i32 = 2;
 const PROFILES: i32 = 3;
-const LOCATIONS: i32 = 4;
 const REVIEW: i32 = 5;
 const RESULTS: i32 = 6;
 
@@ -310,7 +309,7 @@ impl Controller {
                 state.render_profiles(&ui);
                 state.render_locations(&ui);
                 state.render_updates();
-                state.status(t(english, "Lokale Verarbeitung", "Local processing"));
+                state.status("");
             }
             state.save_preferences();
         });
@@ -387,7 +386,7 @@ impl Controller {
             if let Some(error) = error {
                 state.status(error);
             } else {
-                state.status(t(state.prefs.english, "Lokale Verarbeitung", "Local processing"));
+                state.status("");
             }
         }
         controller
@@ -544,8 +543,8 @@ impl Controller {
                 ui.set_page(PREVIEW);
                 self.start_preview();
             }
-            PROFILES | LOCATIONS => {
-                if current != PROFILES && current != LOCATIONS {
+            PROFILES => {
+                if current != PROFILES {
                     self.return_page = current;
                 }
                 self.invalidate_check();

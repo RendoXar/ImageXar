@@ -81,8 +81,8 @@ fn finding_row(finding: &Finding, english: bool) -> TextRow {
         Code::NotWritable => t(english, "Schreibprüfung fehlgeschlagen", "Write check failed"),
         Code::InvalidFilename => t(english, "Ungültiger Dateiname", "Invalid filename"),
         Code::NameCollision => t(english, "Namenskonflikt – sichere Nummerierung", "Name collision – safe numbering"),
-        Code::ArchiveMissing => t(english, "Originalordner fehlt", "Archive folder missing"),
-        Code::ArchiveConflict => t(english, "Originalordner kollidiert mit Quelle oder Ausgabe", "Archive conflicts with source or output"),
+        Code::ArchiveMissing => t(english, "Archivordner fehlt", "Archive folder missing"),
+        Code::ArchiveConflict => t(english, "Archivordner kollidiert mit Quelle oder Ausgabe", "Archive conflicts with source or output"),
         Code::SpaceUnknown => t(english, "Freier Speicherplatz unbekannt", "Free space unknown"),
         Code::SpaceEstimateLow => t(english, "Geschätzter Speicherbedarf möglicherweise zu hoch", "Estimated storage may exceed available space"),
     };
@@ -99,8 +99,8 @@ fn finding_row(finding: &Finding, english: bool) -> TextRow {
         }
         Code::Preparation(reason) => readiness_text(reason, english),
         Code::SourceChanged => t(english, "Original erneut prüfen und Zuschnitt bestätigen.", "Inspect the source again and confirm the crop.").into(),
-        Code::ArchiveConflict => t(english, "Originalordner muss sich von allen Quell- und Zielordnern unterscheiden.", "Archive must differ from every source and output directory.").into(),
-        Code::ArchiveMissing => t(english, "Verfügbaren Originalordner auswählen.", "Choose an available original archive folder.").into(),
+        Code::ArchiveConflict => t(english, "Archivordner muss sich von allen Quell- und Zielordnern unterscheiden.", "Archive must differ from every source and output directory.").into(),
+        Code::ArchiveMissing => t(english, "Verfügbaren Archivordner auswählen.", "Choose an available original archive folder.").into(),
         Code::InvalidFilename => t(english, "Dateinamen und Dateinamenszusatz prüfen.", "Check filename and suffix.").into(),
         Code::SpaceUnknown => t(english, "Verfügbarer Speicherplatz konnte nicht ermittelt werden.", "Available disk space could not be determined.").into(),
         Code::EmptyJob => title.into(),
@@ -144,6 +144,14 @@ pub(super) fn attach(ui: &MainWindow, controller: &Rc<RefCell<Controller>>) {
     ui.on_edit_profile(move |i, template| state.borrow_mut().open_draft(i, template));
     let state = controller.clone();
     ui.on_save_profile(move || state.borrow_mut().save_draft());
+    let ui_weak_for_quality = ui.as_weak();
+    ui.on_draft_quality_changed(move |value| {
+        if let Some(ui) = ui_weak_for_quality.upgrade() {
+            if ui.get_edit_open() && !ui.get_busy() {
+                ui.set_draft_quality((value.round().clamp(1.0, 100.0) as u32).to_string().into());
+            }
+        }
+    });
     let ui_weak_for_preset = ui.as_weak();
     ui.on_draft_preset(move |index| {
         if let Ok(index) = usize::try_from(index) {
@@ -505,7 +513,7 @@ impl Controller {
 
     pub(super) fn render_workflow(&self, ui: &MainWindow) {
         let page = ui.get_page();
-        let stage = match if matches!(page, PROFILES | LOCATIONS) { self.return_page } else { page } {
+        let stage = match if matches!(page, PROFILES) { self.return_page } else { page } {
             REVIEW => 3,
             RESULTS => 4,
             value => value,
@@ -603,7 +611,7 @@ impl Controller {
             REVIEW if self.checked.is_some() => self.request_execution(false),
             REVIEW => self.request_check(),
             RESULTS if self.report.is_some() || ui.get_worker_failed() => self.new_job(),
-            PROFILES | LOCATIONS => self.navigate(-1),
+            PROFILES => self.navigate(-1),
             _ => {}
         }
     }
@@ -618,7 +626,7 @@ impl Controller {
                 self.invalidate_check();
                 if self.has_manual() { self.navigate(PREVIEW); } else { self.navigate(OUTPUTS); }
             }
-            PROFILES | LOCATIONS => self.navigate(-1),
+            PROFILES => self.navigate(-1),
             _ => {}
         }
     }
@@ -717,7 +725,7 @@ impl Controller {
             let outputs = folders.into_iter().collect::<Vec<_>>().join("\n");
             ui.set_archive_message(format!("{}:\n{outputs}\n\n{}:\n{}",
                 t(self.prefs.english, "Ausgabeordner", "Output folders"),
-                t(self.prefs.english, "Originalordner", "Archive folder"),
+                t(self.prefs.english, "Archivordner", "Archive folder"),
                 display_path(&path)).into());
             ui.set_archive_confirm(true);
         } else {
