@@ -1,20 +1,23 @@
-//! Guided SEAMLESS layout port. Session-only changes; no export or persistent
-//! settings writes until the full product workflow has been ported.
+//! SEAMLESS controller. The existing Job, preflight and execution modules
+//! remain authoritative; development preferences are isolated from the release.
+mod workflow;
 use crate::{FileRow, MainWindow, ProfileRow};
 use image::DynamicImage;
 use imagexar::{
     job::{Job, OutputKey, ProfileId, SourceStamp},
     preferences::{OutputProfile, Preferences},
+    preflight::CheckedJob,
+    execution::ExecutionReport,
     processing::{self, CropSelection, Resize, Settings},
 };
 use slint::{ComponentHandle, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc,
+    sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}},
 };
 
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -25,6 +28,8 @@ const OUTPUTS: i32 = 1;
 const PREVIEW: i32 = 2;
 const PROFILES: i32 = 3;
 const LOCATIONS: i32 = 4;
+const REVIEW: i32 = 5;
+const RESULTS: i32 = 6;
 
 fn t(english: bool, de: &'static str, en: &'static str) -> &'static str {
     if english { en } else { de }
@@ -36,6 +41,7 @@ enum PickKind {
     Folder,
     Output,
     Archive,
+    DraftOutput,
 }
 
 #[cfg(windows)]
@@ -52,7 +58,11 @@ struct Raster {
 }
 impl Raster {
     fn new(image: &DynamicImage) -> Self {
-        let image = image.thumbnail(1100, 760).into_rgba8();
+        Self::bounded(image, 1100, 760)
+    }
+
+    fn bounded(image: &DynamicImage, width: u32, height: u32) -> Self {
+        let image = image.thumbnail(width, height).into_rgba8();
         let (width, height) = image.dimensions();
         Self {
             width,
@@ -77,9 +87,13 @@ struct Preview {
     detail: String,
 }
 
-fn preview(path: &Path, settings: &Settings, crop: CropSelection) -> processing::Result<Preview> {
+fn preview(path: &Path, settings: &Settings, crop: CropSelection, expected: Option<SourceStamp>) -> processing::Result<Preview> {
     let (source, input_bytes, digest) = processing::load_identified(path)?;
     let dimensions = (source.width(), source.height());
+    let stamp = SourceStamp { dimensions, digest };
+    // A changed source invalidates the old crop. Encode the reset selection,
+    // so the displayed preview and Job's new identity cannot disagree.
+    let crop = if Some(stamp) == expected { crop } else { CropSelection::default() };
     let original = Raster::new(&source);
     let encoded = processing::encode_transformed(&source, settings, crop);
     drop(source);
@@ -163,16 +177,29 @@ pub struct Controller {
     preview_profile: usize,
     return_page: i32,
     preview_receiver: Option<mpsc::Receiver<PreviewResponse>>,
+    thumbnails: HashMap<PathBuf, workflow::Thumbnail>,
+    import_queue: Vec<(PathBuf, bool)>,
+    import_receiver: Option<mpsc::Receiver<Vec<workflow::Imported>>>,
+    check_receiver: Option<mpsc::Receiver<imagexar::preflight::Report>>,
+    execution_receiver: Option<mpsc::Receiver<Result<ExecutionReport, String>>>,
+    checked: Option<CheckedJob>,
+    report: Option<ExecutionReport>,
+    cancel: Arc<AtomicBool>,
+    draft: Option<workflow::Draft>,
+    prefs_writable: bool,
+    archive_requested: bool,
+    retry_consent: bool,
     #[cfg(windows)]
     pending: Option<PendingDialog>,
 }
 
 impl Controller {
     pub fn attach(ui: &MainWindow) -> Rc<RefCell<Self>> {
-        let (prefs, error) = match Preferences::load_read_only() {
+        let (prefs, error) = match Preferences::load_development() {
             Ok(prefs) => (prefs, None),
             Err(error) => (Preferences::default(), Some(error.to_string())),
         };
+        let prefs_writable = error.is_none();
         let mut job = Job::default();
         let quick = OutputProfile {
             name: "Quick output".into(),
@@ -206,6 +233,18 @@ impl Controller {
             preview_profile: 0,
             return_page: IMAGES,
             preview_receiver: None,
+            thumbnails: HashMap::new(),
+            import_queue: Vec::new(),
+            import_receiver: None,
+            check_receiver: None,
+            execution_receiver: None,
+            checked: None,
+            report: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            draft: None,
+            prefs_writable,
+            archive_requested: false,
+            retry_consent: false,
             #[cfg(windows)]
             pending: None,
         }));
@@ -216,6 +255,7 @@ impl Controller {
                 1 => PickKind::Folder,
                 2 => PickKind::Output,
                 3 => PickKind::Archive,
+                4 => PickKind::DraftOutput,
                 _ => return,
             };
             state.borrow_mut().pick(kind);
@@ -237,6 +277,7 @@ impl Controller {
             if let Some(ui) = state.ui.upgrade() {
                 ui.set_recursive(value);
             }
+            state.save_preferences();
         });
         let state = controller.clone();
         ui.on_language_changed(move |english| {
@@ -248,6 +289,7 @@ impl Controller {
                 state.render_locations(&ui);
                 state.status(t(english, "Lokale Verarbeitung", "Local processing"));
             }
+            state.save_preferences();
         });
         let state = controller.clone();
         ui.on_output_mode(move |multi| state.borrow_mut().set_mode(multi));
@@ -269,6 +311,7 @@ impl Controller {
         ui.on_preview_finished(move || state.borrow_mut().finish_preview());
         let state = controller.clone();
         ui.on_navigate(move |page| state.borrow_mut().navigate(page));
+        workflow::attach(ui, &controller);
         #[cfg(windows)]
         {
             let state = controller.clone();
@@ -283,7 +326,8 @@ impl Controller {
                     winit::event::WindowEvent::DroppedFile(path) => {
                         let mut state = state.borrow_mut();
                         if state.ui.upgrade().is_some_and(|ui| {
-                            ui.get_page() == IMAGES && !ui.get_busy() && !ui.get_settings_open()
+                            ui.get_page() == IMAGES && (!ui.get_busy() || state.import_receiver.is_some())
+                                && !ui.get_settings_open() && !ui.get_edit_open()
                         }) {
                             state.import(vec![path.clone()], path.is_dir());
                         }
@@ -308,6 +352,7 @@ impl Controller {
             state.sync_active();
             state.render_profiles(ui);
             state.render_locations(ui);
+            state.render_workflow(ui);
             if let Some(error) = error {
                 state.status(error);
             } else {
@@ -385,11 +430,20 @@ impl Controller {
 
     fn render_files(&self, ui: &MainWindow) {
         let rows: Vec<_> = self.files.iter().map(|path| {
-            let detail = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
-            FileRow { name: display_name(path), detail: detail.into() }
+            let thumb = self.thumbnails.get(path);
+            let detail = thumb.map(|t| t.detail.clone()).unwrap_or_else(|| {
+                path.extension().unwrap_or_default().to_string_lossy().to_uppercase()
+            });
+            FileRow {
+                name: display_name(path),
+                detail: detail.into(),
+                thumbnail: thumb.map(|t| t.image.clone()).unwrap_or_default(),
+                has_thumbnail: thumb.is_some_and(|t| t.valid),
+            }
         }).collect();
         ui.set_files(ModelRc::new(VecModel::from(rows)));
         self.render_profiles(ui);
+        self.render_workflow(ui);
     }
 
     fn clear_preview(ui: &MainWindow) {
@@ -397,12 +451,17 @@ impl Controller {
         ui.set_output(slint::Image::default());
         ui.set_detail("".into());
         ui.set_preview_ready(false);
+        ui.set_manual(false);
+        ui.set_current_confirmed(false);
+        ui.set_source_aspect(1.0);
     }
 
     fn clear(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return; };
         if ui.get_busy() { return; }
         self.files.clear();
+        self.thumbnails.clear();
+        self.invalidate_check();
         self.job.clear_sources();
         ui.set_selected(-1);
         Self::clear_preview(&ui);
@@ -416,6 +475,8 @@ impl Controller {
         let Ok(index) = usize::try_from(ui.get_selected()) else { return; };
         if index >= self.files.len() { return; }
         let path = self.files.remove(index);
+        self.thumbnails.remove(&path);
+        self.invalidate_check();
         self.job.remove_source(&path);
         Self::clear_preview(&ui);
         ui.set_selected(if self.files.is_empty() { -1 } else { index.min(self.files.len() - 1) as i32 });
@@ -436,38 +497,50 @@ impl Controller {
 
     fn navigate(&mut self, page: i32) {
         let Some(ui) = self.ui.upgrade() else { return; };
-        if ui.get_busy() || ui.get_settings_open() { return; }
+        if ui.get_busy() || ui.get_settings_open() || ui.get_edit_open()
+            || ui.get_archive_confirm() || self.report.is_some() {
+            return;
+        }
+        let current = ui.get_page();
         match page {
-            IMAGES => ui.set_page(IMAGES),
-            OUTPUTS if !self.files.is_empty() => ui.set_page(OUTPUTS),
+            IMAGES if current == OUTPUTS => { self.invalidate_check(); ui.set_page(IMAGES); }
+            OUTPUTS if !self.files.is_empty() => {
+                self.invalidate_check(); ui.set_page(OUTPUTS);
+            }
             PREVIEW if !self.files.is_empty() && !self.active_indices().is_empty() => {
+                self.invalidate_check();
                 ui.set_page(PREVIEW);
                 self.start_preview();
             }
             PROFILES | LOCATIONS => {
-                if ui.get_page() < PROFILES {
-                    self.return_page = ui.get_page();
-                    ui.set_stage(self.return_page);
+                if current != PROFILES && current != LOCATIONS {
+                    self.return_page = current;
                 }
+                self.invalidate_check();
                 ui.set_page(page);
             }
             -1 => {
                 ui.set_page(self.return_page);
+                if self.return_page == PREVIEW { self.start_preview(); }
+            }
+            REVIEW if self.job.active_keys().next().is_some() => {
+                self.enter_review();
             }
             _ => return,
         }
-        if ui.get_page() < PROFILES {
-            ui.set_stage(ui.get_page());
-        }
+        self.render_workflow(&ui);
     }
 
     fn set_mode(&mut self, multi: bool) {
         let Some(ui) = self.ui.upgrade() else { return; };
         if ui.get_busy() || ui.get_page() != OUTPUTS { return; }
         self.prefs.multi_mode = Some(multi);
+        self.invalidate_check();
         self.sync_active();
         Self::clear_preview(&ui);
         self.render_profiles(&ui);
+        self.render_workflow(&ui);
+        self.save_preferences();
     }
 
     fn toggle_profile(&mut self, index: usize) {
@@ -482,9 +555,12 @@ impl Controller {
         } else {
             self.prefs.single_profile = index.checked_sub(1);
         }
+        self.invalidate_check();
         self.sync_active();
         Self::clear_preview(&ui);
         self.render_profiles(&ui);
+        self.render_workflow(&ui);
+        self.save_preferences();
     }
 
     fn select_preview_profile(&mut self, index: usize) {
@@ -507,14 +583,18 @@ impl Controller {
         let Some(output) = self.job.output(&key) else { return; };
         let settings = output.config().settings.clone();
         let crop = output.crop();
+        let expected = self.job.source_stamp(&path);
         Self::clear_preview(&ui);
+        self.render_crop(&ui);
         ui.set_format(settings.format.label().into());
         ui.set_busy(true);
         self.status(t(self.prefs.english, "Vorschau wird erstellt …", "Generating preview …"));
         let weak = self.ui.clone();
         let (tx, rx) = mpsc::channel();
         let spawn = std::thread::Builder::new().name("imagexar-preview".into()).spawn(move || {
-            let result = preview(&path, &settings, crop).map_err(|e| e.to_string());
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preview(&path, &settings, crop, expected)))
+                .map_err(|_| "Preview worker exited unexpectedly".to_owned())
+                .and_then(|result| result.map_err(|error| error.to_string()));
             let _ = tx.send((path, result));
             let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_preview_finished());
         });
@@ -534,6 +614,7 @@ impl Controller {
         match receiver.try_recv() {
             Ok((path, Ok(data))) => {
                 self.job.set_source(path, Some(data.stamp));
+                self.render_crop(&ui);
                 ui.set_original(data.original.into_slint());
                 ui.set_detail(data.detail.into());
                 match data.output {
@@ -545,8 +626,14 @@ impl Controller {
                     Err(error) => self.status(error),
                 }
                 self.render_profiles(&ui);
+                self.render_workflow(&ui);
             }
-            Ok((_, Err(error))) => self.status(error),
+            Ok((path, Err(error))) => {
+                self.job.set_source(path, None);
+                self.render_profiles(&ui);
+                self.render_workflow(&ui);
+                self.status(error);
+            }
             Err(error) => self.status(error.to_string()),
         }
     }
@@ -554,28 +641,9 @@ impl Controller {
     fn import(&mut self, paths: Vec<PathBuf>, folder: bool) {
         let Some(ui) = self.ui.upgrade() else { return; };
         ui.set_drop_hovered(false);
-        if paths.is_empty() { return; }
-        let before = self.files.len();
-        let mut known: HashSet<_> = self.files.iter().cloned().collect();
-        let candidates = if folder {
-            paths.into_iter().flat_map(|path| folder_images(&path, self.prefs.recursive, MAX_FILES)).take(MAX_FILES).collect()
-        } else {
-            paths
-        };
-        for path in candidates {
-            if self.files.len() >= MAX_FILES { break; }
-            if !processing::supported(&path) || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) { continue; }
-            let path = path.canonicalize().unwrap_or(path);
-            if known.insert(path.clone()) {
-                self.job.set_source(path.clone(), None);
-                self.files.push(path);
-            }
-        }
-        if !self.files.is_empty() && ui.get_selected() < 0 {
-            ui.set_selected(0);
-        }
-        self.render_files(&ui);
-        self.status(format!("{} {}", self.files.len() - before, t(self.prefs.english, "Bilder hinzugefügt", "images added")));
+        let slots = MAX_FILES.saturating_sub(self.import_queue.len());
+        self.import_queue.extend(paths.into_iter().take(slots).map(|path| (path, folder)));
+        self.start_import();
     }
 
     fn finish_pick(&mut self, kind: PickKind, mut paths: Vec<PathBuf>) {
@@ -583,6 +651,16 @@ impl Controller {
         match kind {
             PickKind::Images => self.import(paths, false),
             PickKind::Folder => self.import(paths, true),
+            PickKind::DraftOutput => {
+                if paths.len() == 1 {
+                    if let Some(draft) = &mut self.draft {
+                        draft.config.output = paths.pop();
+                    }
+                    if let Some(ui) = self.ui.upgrade() {
+                        self.render_draft_folder(&ui);
+                    }
+                }
+            }
             PickKind::Output | PickKind::Archive => {
                 if paths.len() != 1 { return; }
                 let path = paths.pop().expect("One selected folder");
@@ -591,9 +669,12 @@ impl Controller {
                 } else {
                     self.prefs.archive = Some(path);
                 }
+                self.invalidate_check();
                 if let Some(ui) = self.ui.upgrade() {
                     self.render_locations(&ui);
+                    self.render_workflow(&ui);
                 }
+                self.save_preferences();
             }
         }
     }
@@ -602,7 +683,8 @@ impl Controller {
     fn pick(&mut self, kind: PickKind) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let Some(ui) = self.ui.upgrade() else { return; };
-        if ui.get_busy() || self.pending.is_some() { return; }
+        if ui.get_busy() || self.pending.is_some() || self.report.is_some()
+            || ui.get_archive_confirm() || (ui.get_edit_open() && !matches!(kind, PickKind::DraftOutput)) { return; }
         let owner = ui.window().with_winit_window(|window| match window.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(handle.hwnd),
             _ => None,

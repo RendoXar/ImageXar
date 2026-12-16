@@ -18,7 +18,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
         .select()?;
     let ui = MainWindow::new()?;
-    let _controller = controller::Controller::attach(&ui);
+    let controller = controller::Controller::attach(&ui);
+    let close = std::rc::Rc::downgrade(&controller);
+    ui.window().on_close_requested(move || {
+        if close.upgrade().is_none_or(|state| state.borrow().close_requested()) {
+            slint::CloseRequestResponse::HideWindow
+        } else {
+            slint::CloseRequestResponse::KeepWindowShown
+        }
+    });
+    let close = std::rc::Rc::downgrade(&controller);
     let weak = ui.as_weak();
     ui.on_window_command(move |command| {
         let Some(ui) = weak.upgrade() else {
@@ -29,7 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             0 => window.set_minimized(true),
             1 => window.set_maximized(!window.is_maximized()),
             2 => {
-                let _ = slint::quit_event_loop();
+                if close.upgrade().is_none_or(|state| state.borrow().close_requested()) {
+                    let _ = slint::quit_event_loop();
+                }
             }
             3 => {
                 window.with_winit_window(|w| {

@@ -263,6 +263,33 @@ impl Preferences {
         }
         Ok(Self::default())
     }
+    fn development_path() -> Result<PathBuf> {
+        Ok(config_root()?.join("RendoXar").join("ImageXar-Slint-Development").join("settings.json"))
+    }
+    /// Candidate settings are isolated from the released application's files.
+    pub fn load_development() -> Result<Self> {
+        let path = Self::development_path()?;
+        if let Some(dir) = path.parent() {
+            clean_stale(dir)?;
+        }
+        match fs::read(&path) {
+            Ok(bytes) => Self::parse(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::load_read_only(),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn save_development(&self) -> Result<()> {
+        self.save_to(&Self::development_path()?)
+    }
+    pub fn remove_development() -> Result<()> {
+        let path = Self::development_path()?;
+        remove_file_if_present(&path)?;
+        if let Some(dir) = path.parent() {
+            clean_stale(dir)?;
+            let _ = fs::remove_dir(dir);
+        }
+        Ok(())
+    }
     fn load_from(path: PathBuf, legacy: PathBuf) -> Result<Self> {
         if let Some(dir) = path.parent() {
             clean_stale(dir)?;
