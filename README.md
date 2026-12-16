@@ -2,7 +2,7 @@
 
 <img src="assets/readme-banner.svg" alt="ImageXar — by RendoXar" width="100%">
 
-**Local image conversion, precise resizing and batch export.**
+**Local image conversion, precise resizing and batch export — with a lightweight SEAMLESS interface.**
 
 **Available** · Windows x64 · Rust · GPL-3.0-only
 
@@ -20,7 +20,15 @@
 
 ImageXar is a portable Windows utility for preparing images for websites, digital collections and desktop wallpapers. It performs all image processing locally, without an account, internet connection or separate runtime installation.
 
-**Source version:** ImageXar 0.8.0. See [Releases](https://github.com/RendoXar/ImageXar/releases) for published downloads, the [Slint port record](docs/SLINT-PORT.md) for current technical changes, and the [0.7.0 specification](docs/IMAGEXAR-0.7.0-SPEC.md) for the established workflow.
+**Published: [ImageXar 0.8.0 — THE SLINT UPDATE](https://github.com/RendoXar/ImageXar/releases/tag/v0.8.0).**
+
+### Lightweight by design
+
+- **Software rendering:** Slint 1.17.1 replaces egui and the previous renderer without an active GPU renderer. The SEAMLESS workflow and established image-processing core remain intact.
+- **Lower observed memory after work:** the project owner reported approximately 55 MB in Task Manager before the migration and about 5 MB after completing work in the tested Slint development candidate. This is not a matched private-commit measurement, final-release benchmark or guaranteed memory requirement. Actual usage depends on images, workload and system.
+- **Isolated native dialogs:** file and folder selection runs in a temporary separate process of the same executable. Cancellation preserves the current selection; no additional resident service or separate executable is required.
+
+See [Releases](https://github.com/RendoXar/ImageXar/releases) for downloads, the [release notes](RELEASE-NOTES.md) for changes, the [Slint port record](docs/SLINT-PORT.md) for technical evidence, and the [0.7.0 specification](docs/IMAGEXAR-0.7.0-SPEC.md) for the established workflow.
 
 <a name="features"></a>
 
@@ -35,6 +43,8 @@ ImageXar is a portable Windows utility for preparing images for websites, digita
 | 🔎 **Preview** | Original and actual encoded output, dimensions, file sizes and savings |
 | 📦 **Batch export** | Independent outputs from the original, preflight, explicit conversion, cancellation and targeted retry |
 | 🛡️ **Originals** | Optional relocation only after verified exports, verified original copy and separate consent |
+| ⚡ **Resource efficiency** | Software-rendered UI, bounded thumbnails and temporary isolated native file/folder dialogs |
+| 🔃 **Integrated updater** | Optional checks, SHA-256 verification, explicit installation and startup recovery |
 
 <a name="guided-workflow-070-source"></a>
 
@@ -54,7 +64,7 @@ Profiles and locations are separate configuration views. Every output uses the o
 
 ## 04 / Download and use
 
-Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest), compare the SHA-256 checksum, extract and run `ImageXar.exe`.
+Download the Windows x64 ZIP from [the latest release](https://github.com/RendoXar/ImageXar/releases/latest), compare the SHA-256 checksum against `SHA256SUMS.txt`, extract and run `ImageXar.exe`.
 
 The prebuilt executable requires neither Rust nor an installer. It is not digitally signed; Windows may display a security warning. Only run a package obtained from a trusted source.
 
@@ -72,7 +82,7 @@ Replace `YOUR-DOWNLOADED-FILE.zip` with the actual name of the downloaded ZIP.
 
 Normal conversion leaves the originals in place. Optional relocation requires a separate original destination, different from the output and the source directory. Since version 0.4.4, the relocation switch is remembered across restarts; it defaults to off for new installations and older preferences. Every relocation batch still requires explicit confirmation.
 
-ImageXar reserves new filenames without overwriting existing files. It verifies all requested exports and compares the original copy byte-for-byte before removing the source. Cancellation or partial failure retains the original if not already moved; completed exports remain. If relocation fails, the export is retained and the error is reported. Do not edit or replace source files concurrently. Filesystem timestamps and permissions are not guaranteed to be preserved.
+ImageXar reserves new filenames without overwriting existing files. It verifies all requested exports and compares the original copy byte-for-byte before removing the source. Cancellation or partial failure retains the original if not already moved; completed exports remain. If relocation fails, the export is retained and the error is reported. Do not edit or replace source files concurrently. Filesystem timestamps and permissions are not guaranteed to be preserved. Filesystem checks are not a transaction against concurrent external changes or power loss.
 
 <a name="formats-and-limits"></a>
 
@@ -92,7 +102,7 @@ EXIF orientation is applied. Source EXIF, XMP and ICC payloads are not copied. I
 
 ## 07 / Updates
 
-Open **Settings** in the footer to check for published releases. Optional startup checks are off by default. Download, SHA-256 verification and installation are separate steps; installation requires approval and restarts the portable executable. Use the standard executable filename and a writable program directory. A temporary helper waits for the application to exit, retains a recovery copy until startup is confirmed and cleans its own files after success. For updates initiated by this version, launch failure, early process exit or a missing startup confirmation after 40 seconds triggers automatic restoration. Only the launched replacement process is terminated if needed; the recovery copy is kept until the restored application confirms startup. If restoration cannot be confirmed, retain the recovery directory for manual recovery. Known staging files are cleaned after confirmed success or rollback; interrupted cleanup may leave files. The first update from an older version still uses that version's helper. Unsigned releases are verified by HTTPS and SHA-256, not by publisher signature.
+Open **Settings** in the footer to check for published releases. Optional startup checks are off by default. Download, SHA-256 verification and installation are separate steps; installation requires approval and restarts the portable executable. Use the standard executable filename and a writable program directory. A temporary helper waits for the application to exit, retains a recovery copy until startup is confirmed and cleans its own files after success. For updates initiated by this version, launch failure, early process exit or a missing startup confirmation after 40 seconds triggers automatic restoration. Only the launched replacement process is terminated if needed; the recovery copy is kept until the restored application confirms startup. If restoration cannot be confirmed, retain the recovery directory for manual recovery. Known staging files are cleaned after confirmed success or rollback; interrupted cleanup may leave files. The first update from an older version (including 0.7.0) still uses that version's helper. The new helper rechecks update-file integrity immediately before replacement. Unsigned releases are verified by HTTPS and SHA-256, not by publisher signature.
 
 <a name="local-data-and-privacy"></a>
 
@@ -106,7 +116,7 @@ No telemetry or accounts. Optional update checks contact GitHub; no image files 
 
 ## 09 / Architecture
 
-See [module responsibilities and safety contract](docs/ARCHITECTURE.md).
+The Slint interface uses the established processing, job, preflight and execution modules rather than a second image-processing engine. See [module responsibilities and safety contract](docs/ARCHITECTURE.md).
 
 <img src="https://raw.githubusercontent.com/RendoXar/RendoXar/cc385fab7f50333fc9a7cc13e6bb49c7e1f57584/assets/section-divider.svg" alt="" width="100%">
 
@@ -123,7 +133,13 @@ cargo build --locked --release
 
 Executable: `target/release/imagexar.exe`. The [Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) runs tests, builds the executable and prepares a draft release on version-file changes on main. Manual builds remain available; publication is explicit.
 
-Built with Rust, Slint (software rendering), image, libwebp, rfd and serde. Release history and binaries are available under [Releases](https://github.com/RendoXar/ImageXar/releases).
+Built with Rust, Slint 1.17.1 (winit/software rendering), image, libwebp, rfd and serde. Release history and binaries are available under [Releases](https://github.com/RendoXar/ImageXar/releases).
+
+### Release verification
+
+The [0.8.0 release build](https://github.com/RendoXar/ImageXar/actions/runs/49717894787) passed 64/64 automated tests, strict Clippy and the locked software-only dependency check. The observed CI duration was 3:37 minutes versus 14:41 in an earlier development run; dependency caching contributed to the improvement. This is a comparison of individual CI runs, not an application performance benchmark or a guaranteed build duration.
+
+Practical checks in the development candidate included import, thumbnails, profile selection, manual crop with encoded preview, preflight, collision handling, numbered export and update search. Automated tests do not establish exhaustive native acceptance: separate Slint rollback acceptance was deferred, the actual public 0.7.0 to 0.8.0 update had not yet been confirmed at the documented release handoff, and full native archive, multi-output, retry, minimum-window, DPI and language coverage was not established. See the [final release evidence](docs/SLINT-PORT.md#final-release-evidence--16-december-2026).
 
 <a name="license"></a>
 
