@@ -4,7 +4,7 @@ use crate::{chrome, theme};
 use eframe::egui::{self, ColorImage, RichText, TextureHandle};
 use image::DynamicImage;
 use imagexar::preferences::{self, OutputProfile, Preferences, PresetChoice, BUILTIN_PRESETS};
-use imagexar::processing::{self, CropSelection, Format, Resize, Settings, EXTENSIONS, MAX_EDGE};
+use imagexar::processing::{self, CropSelection, Format, Resize, Settings, MAX_EDGE};
 use imagexar::{
     execution::{self, ArchiveConsent, ArchiveState, ExecutionReport, OutputState},
     job::{Job, OutputKey, ProfileId, Readiness, SourceStamp},
@@ -93,6 +93,22 @@ enum Event {
     Finished(processing::Result<ExecutionReport>),
 }
 
+#[derive(Clone, Copy)]
+enum DialogAction {
+    Images,
+    ImportFolder,
+    Output,
+    Archive,
+    DraftOutput,
+}
+
+#[cfg(windows)]
+struct PendingDialog {
+    _request: crate::native_dialog::Request,
+    receiver: Receiver<crate::native_dialog::Selection>,
+    action: DialogAction,
+}
+
 pub struct ImageXar {
     language: Language,
     files: Vec<PathBuf>,
@@ -102,6 +118,9 @@ pub struct ImageXar {
     recursive: bool,
     preview: Option<Preview>,
     receiver: Option<Receiver<Event>>,
+    queued_dialog: Option<DialogAction>,
+    #[cfg(windows)]
+    dialog: Option<PendingDialog>,
     cancel: Arc<AtomicBool>,
     progress: (usize, usize),
     status: String,
@@ -178,6 +197,9 @@ impl ImageXar {
             recursive: prefs.recursive,
             preview: None,
             receiver: None,
+            queued_dialog: None,
+            #[cfg(windows)]
+            dialog: None,
             cancel: Arc::new(AtomicBool::new(false)),
             progress: (0, 0),
             status,
@@ -325,7 +347,15 @@ fn folder_images(root: &Path, recursive: bool, limit: usize) -> Vec<PathBuf> {
 
 impl ImageXar {
     fn busy(&self) -> bool {
-        self.receiver.is_some()
+        self.receiver.is_some() || self.dialog_pending()
+    }
+
+    fn dialog_pending(&self) -> bool {
+        #[cfg(windows)]
+        if self.dialog.is_some() {
+            return true;
+        }
+        self.queued_dialog.is_some()
     }
     fn locked(&self) -> bool {
         self.checked.is_some() || self.report.is_some() || self.worker_failed
@@ -628,26 +658,150 @@ impl ImageXar {
             || self.prefs.move_original != self.move_original
     }
 
-    fn choose_archive(&mut self) -> bool {
-        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.prefs.archive = Some(dir);
-            self.findings.clear();
-            self.save_preferences();
-            true
-        } else {
-            false
+    fn queue_dialog(&mut self, action: DialogAction) {
+        if !self.busy() && !self.locked() {
+            self.queued_dialog = Some(action);
         }
     }
 
-    fn choose_output(&mut self) -> bool {
-        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.output = Some(dir);
-            self.findings.clear();
-            self.save_preferences();
-            true
+    fn choose_archive(&mut self) {
+        self.queue_dialog(DialogAction::Archive);
+    }
+
+    fn choose_output(&mut self) {
+        self.queue_dialog(DialogAction::Output);
+    }
+
+    fn dialog_error(&mut self, action: DialogAction, error: &str) {
+        let label = self
+            .language
+            .t("Dateiauswahl fehlgeschlagen", "File dialog failed");
+        let message = format!("{label}: {error}");
+        if matches!(action, DialogAction::DraftOutput) {
+            self.profile_error = message;
         } else {
-            false
+            self.set_status(message, true);
         }
+    }
+
+    fn finish_dialog(&mut self, action: DialogAction, result: Result<Vec<PathBuf>, String>) {
+        let mut paths = match result {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.dialog_error(action, &error);
+                return;
+            }
+        };
+        if paths.is_empty() {
+            return;
+        }
+        if matches!(action, DialogAction::Images) {
+            self.add_files(paths);
+            return;
+        }
+        if paths.len() != 1 {
+            self.dialog_error(action, "Invalid folder selection");
+            return;
+        }
+        let path = paths.pop().expect("One selected folder");
+        match action {
+            DialogAction::ImportFolder => self.add_files(folder_images(
+                &path,
+                self.recursive,
+                MAX_FILES.saturating_sub(self.files.len()),
+            )),
+            DialogAction::Output => {
+                self.output = Some(path);
+                self.findings.clear();
+                self.save_preferences();
+            }
+            DialogAction::Archive => {
+                self.prefs.archive = Some(path);
+                self.findings.clear();
+                self.save_preferences();
+            }
+            DialogAction::DraftOutput => {
+                if self.preset_dialog {
+                    self.draft.output = Some(path);
+                }
+            }
+            DialogAction::Images => unreachable!(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn start_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Some(action) = self.queued_dialog.take() else {
+            return;
+        };
+        let owner = frame.window_handle().ok().and_then(|handle| {
+            if let RawWindowHandle::Win32(handle) = handle.as_raw() {
+                Some(handle.hwnd)
+            } else {
+                None
+            }
+        });
+        let Some(owner) = owner else {
+            self.dialog_error(action, "Native window unavailable");
+            ctx.request_repaint();
+            return;
+        };
+        let (tx, receiver) = mpsc::channel();
+        let repaint = ctx.clone();
+        let result = crate::native_dialog::Request::start(
+            owner,
+            self.language == Language::English,
+            matches!(action, DialogAction::Images),
+            move |result| {
+                let _ = tx.send(result);
+                repaint.request_repaint();
+            },
+        );
+        match result {
+            Ok(request) => {
+                self.dialog = Some(PendingDialog {
+                    _request: request,
+                    receiver,
+                    action,
+                });
+            }
+            Err(error) => self.dialog_error(action, &error),
+        }
+        ctx.request_repaint();
+    }
+
+    #[cfg(not(windows))]
+    fn start_dialog(&mut self, ctx: &egui::Context, _frame: &eframe::Frame) {
+        let Some(action) = self.queued_dialog.take() else {
+            return;
+        };
+        let picker = rfd::FileDialog::new();
+        let paths = if matches!(action, DialogAction::Images) {
+            picker
+                .add_filter(self.language.t("Bilder", "Images"), processing::EXTENSIONS)
+                .pick_files()
+                .unwrap_or_default()
+        } else {
+            picker.pick_folder().into_iter().collect()
+        };
+        self.finish_dialog(action, Ok(paths));
+        ctx.request_repaint();
+    }
+
+    #[cfg(windows)]
+    fn poll_dialog(&mut self) {
+        let Some(pending) = &self.dialog else {
+            return;
+        };
+        let result = match pending.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Native dialog worker disconnected".into()),
+        };
+        let action = pending.action;
+        drop(self.dialog.take());
+        self.finish_dialog(action, result);
     }
 
     // Coalesce rapid settings edits instead of encoding each intermediate value.
@@ -1257,12 +1411,7 @@ impl ImageXar {
                 theme::MUTED,
             );
             if hit.clicked() {
-                if let Some(paths) = rfd::FileDialog::new()
-                    .add_filter(l.t("Bilder", "Images"), EXTENSIONS)
-                    .pick_files()
-                {
-                    self.add_files(paths);
-                }
+                self.queue_dialog(DialogAction::Images);
             }
             if ui
                 .add_sized(
@@ -1271,13 +1420,7 @@ impl ImageXar {
                 )
                 .clicked()
             {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    self.add_files(folder_images(
-                        &dir,
-                        self.recursive,
-                        MAX_FILES - self.files.len(),
-                    ));
-                }
+                self.queue_dialog(DialogAction::ImportFolder);
             }
             ui.checkbox(
                 &mut self.recursive,
@@ -1835,6 +1978,9 @@ impl ImageXar {
         let mut delete = false;
         let mut close = false;
         let response = egui::Modal::new(egui::Id::new("output-profile")).show(ctx, |ui| {
+            if self.dialog_pending() {
+                ui.disable();
+            }
             ui.set_width((ctx.screen_rect().width() - 60.0).min(540.0));
             theme::heading(
                 ui,
@@ -1940,9 +2086,7 @@ impl ImageXar {
                             );
                         }
                         if folder_button(ui, self.draft.output.as_deref(), l) {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                self.draft.output = Some(dir);
-                            }
+                            self.queue_dialog(DialogAction::DraftOutput);
                         }
                         if !self.editing_quick
                             && self.draft.output.is_some()
@@ -1989,8 +2133,11 @@ impl ImageXar {
                 }
             });
         });
-        if response.should_close() {
+        if response.should_close() && !self.dialog_pending() {
             close = true;
+        }
+        if self.dialog_pending() {
+            return;
         }
         if save {
             self.draft.name = self.draft.name.trim().to_owned();
@@ -2947,7 +3094,7 @@ fn metric(
 }
 
 impl eframe::App for ImageXar {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.updating {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -2955,6 +3102,13 @@ impl eframe::App for ImageXar {
         self.poll(ctx);
         self.updater.poll(ctx, self.prefs.auto_update);
         let closing = ctx.input(|i| i.viewport().close_requested());
+        #[cfg(windows)]
+        if closing {
+            drop(self.dialog.take());
+            self.queued_dialog = None;
+        } else {
+            self.poll_dialog();
+        }
         if closing
             && !self.busy()
             && (self.conversion_preferences_changed() || self.preferences_unsaved)
@@ -3033,7 +3187,7 @@ impl eframe::App for ImageXar {
                 Workspace::Check => self.check_workspace(ui),
                 Workspace::Results => self.results_workspace(ui, ctx),
             });
-        if self.preset_dialog && !self.busy() {
+        if self.preset_dialog && (!self.busy() || self.dialog_pending()) {
             self.preset_window(ctx);
         }
         if self.confirm_move && !self.busy() {
@@ -3267,6 +3421,9 @@ impl eframe::App for ImageXar {
             }
         }
         chrome::resize_edges(ctx);
+        if !closing {
+            self.start_dialog(ctx, frame);
+        }
         crate::updater::acknowledge_start();
     }
 }

@@ -14,6 +14,10 @@ ImageXar is a standalone, local Windows utility. It does not depend on a shared 
 | `theme.rs`, `chrome.rs` | Shared visual language and window controls |
 | `updater.rs` | Existing optional verified updater and recovery |
 
+## Native Windows file selection
+
+Native file and folder pickers use a temporary invocation of the same executable before UI or updater startup. The parent keeps one pending request, passes its verified native window handle and PID, and gates startup until the child belongs to an unnamed kill-on-close Windows job. The anonymous pipe carries length-delimited UTF-16 paths, including multiple image selections. Cancellation preserves state; failures do not fall back to an in-process picker. The job and waiter are released on completion or shutdown. The existing native picker, image filters and portable single-EXE distribution are retained. The non-Windows development path remains in-process. This follows the proven WallpaperXar lifecycle, adapted to ImageXar; native resource and interaction acceptance remains separate from automated fixture tests.
+
 ## Safety contract
 
 The controller prepares a job, preflight validates a snapshot, and explicit conversion starts execution. Each export derives from a captured original. Manual crops require confirmation; archiving requires separate consent and verification of all outputs and the original copy. Retry revalidates successful outputs and sources. Preferences are not a job history.

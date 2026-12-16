@@ -2,10 +2,14 @@
 
 mod app;
 mod chrome;
+#[cfg(windows)]
+mod native_dialog;
 mod theme;
 mod updater;
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    native_dialog::helper_mode();
     if updater::helper_mode() {
         return Ok(());
     }
