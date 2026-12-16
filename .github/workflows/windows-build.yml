@@ -28,10 +28,42 @@ jobs:
         uses: actions/checkout@v4
       - name: Rust toolchain
         run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup override set 1.100.1
+          rustup show active-toolchain
           rustc --version
           cargo --version
+      - name: Cargo cache context
+        id: cache_context
+        if: github.event_name == 'workflow_dispatch' && !inputs.draft_release
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          "cargo_home=$cargoHome" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Restore Cargo dependency cache
+        id: cargo_cache
+        if: github.event_name == 'workflow_dispatch' && !inputs.draft_release
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.cache_context.outputs.cargo_home }}/registry
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+          key: imagexar-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_context.outputs.image }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config') }}
+      - name: Verify locked dependencies
+        run: cargo metadata --locked --format-version 1 --no-deps
+      - name: Check formatting (unchanged updater excluded)
+        shell: pwsh
+        run: |
+          $files = @(git ls-files '*.rs' | Where-Object { $_ -ne 'src/updater.rs' })
+          rustfmt --edition 2021 --check --config skip_children=true @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Strict Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test core functions
         run: cargo test --locked
       - name: Build Windows executable
@@ -69,6 +101,31 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 7
+      - name: Prepare dependency-only cache
+        id: prepare_cache
+        if: steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # Package and tests are already uploaded or completed. Do not cache our own crate.
+          cargo clean --locked -p imagexar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clean --locked -p imagexar --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Save Cargo dependency cache
+        if: steps.prepare_cache.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.cache_context.outputs.cargo_home }}/registry
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
   draft:
     if: github.event_name == 'push' || inputs.draft_release
     needs: windows
