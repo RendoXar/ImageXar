@@ -1,4 +1,11 @@
 fn main() {
+    slint_build::compile_with_config(
+        "ui/main.slint",
+        slint_build::CompilerConfiguration::new()
+            .with_style("fluent-dark".into())
+            .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles),
+    )
+    .expect("Failed to compile ImageXar software UI");
     println!("cargo:rerun-if-changed=assets/xar.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resource = winres::WindowsResource::new();
@@ -6,8 +13,6 @@ fn main() {
         resource.set("ProductName", "ImageXar");
         resource.set("FileDescription", "ImageXar - Local image conversion");
         resource.set("CompanyName", "RendoXar");
-        resource
-            .compile()
-            .expect("Failed to embed ImageXar Windows resources");
+        resource.compile().expect("Failed to embed Windows resources");
     }
 }

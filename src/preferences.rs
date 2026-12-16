@@ -251,50 +251,6 @@ impl Preferences {
     pub fn load() -> Result<Self> {
         Self::load_from(Self::path()?, Self::legacy_path()?)
     }
-    /// Read the existing settings for an isolated development session without
-    /// migration, cleanup or writes to the released application's configuration.
-    pub fn load_read_only() -> Result<Self> {
-        for path in [Self::path()?, Self::legacy_path()?] {
-            match fs::read(path) {
-                Ok(bytes) => return Self::parse(&bytes),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(Self::default())
-    }
-    fn development_path() -> Result<PathBuf> {
-        Ok(config_root()?.join("RendoXar").join("ImageXar-Slint-Development").join("settings.json"))
-    }
-    /// Candidate settings are isolated from the released application's files.
-    pub fn load_development() -> Result<Self> {
-        let path = Self::development_path()?;
-        if let Some(dir) = path.parent() {
-            clean_stale(dir)?;
-        }
-        match fs::read(&path) {
-            Ok(bytes) => Self::parse(&bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut prefs = Self::load_read_only()?;
-                // Do not inherit a startup network request from production.
-                prefs.auto_update = false;
-                Ok(prefs)
-            }
-            Err(e) => Err(e.into()),
-        }
-    }
-    pub fn save_development(&self) -> Result<()> {
-        self.save_to(&Self::development_path()?)
-    }
-    pub fn remove_development() -> Result<()> {
-        let path = Self::development_path()?;
-        remove_file_if_present(&path)?;
-        if let Some(dir) = path.parent() {
-            clean_stale(dir)?;
-            let _ = fs::remove_dir(dir);
-        }
-        Ok(())
-    }
     fn load_from(path: PathBuf, legacy: PathBuf) -> Result<Self> {
         if let Some(dir) = path.parent() {
             clean_stale(dir)?;

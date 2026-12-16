@@ -1,5 +1,5 @@
 //! SEAMLESS controller. The existing Job, preflight and execution modules
-//! remain authoritative; development preferences are isolated from the release.
+//! remain authoritative; durable preferences use the established ImageXar path.
 mod workflow;
 mod updates;
 use crate::{FileRow, MainWindow, ProfileRow};
@@ -151,6 +151,22 @@ fn display_name(path: &Path) -> SharedString {
         .into()
 }
 
+// Presentation only: keep canonical paths unchanged in the job and filesystem.
+fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            rest.to_owned()
+        } else {
+            text.into_owned()
+        }
+    } else {
+        text.into_owned()
+    }
+}
+
 fn summary(s: &Settings, english: bool) -> String {
     let mode = match s.resize {
         Resize::Original => t(english, "Originalgröße", "Original size"),
@@ -197,11 +213,12 @@ pub struct Controller {
 
 impl Controller {
     pub fn attach(ui: &MainWindow) -> Rc<RefCell<Self>> {
-        let loaded = if updates::DEVELOPMENT { Preferences::load_development() } else { Preferences::load() };
-        let (prefs, error) = match loaded {
+        let (mut prefs, error) = match Preferences::load() {
             Ok(prefs) => (prefs, None),
             Err(error) => (Preferences::default(), Some(error.to_string())),
         };
+        prefs.initialize_export_mode();
+        let archive_requested = prefs.move_original;
         let prefs_writable = error.is_none();
         let mut job = Job::default();
         let quick = OutputProfile {
@@ -246,7 +263,7 @@ impl Controller {
             cancel: Arc::new(AtomicBool::new(false)),
             draft: None,
             prefs_writable,
-            archive_requested: false,
+            archive_requested,
             retry_consent: false,
             updates: updates::Updates::default(),
             #[cfg(windows)]
@@ -433,7 +450,7 @@ impl Controller {
 
     fn render_locations(&self, ui: &MainWindow) {
         let text = |path: Option<&Path>| -> SharedString {
-            path.map(|p| p.to_string_lossy().as_ref().into()).unwrap_or_else(|| {
+            path.map(|p| display_path(p).into()).unwrap_or_else(|| {
                 t(self.prefs.english, "Ordner wählen …", "Choose folder …").into()
             })
         };

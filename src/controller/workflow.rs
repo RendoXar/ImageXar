@@ -6,7 +6,7 @@ use imagexar::{
     execution::{self, ArchiveConsent, ArchiveState, Event, OutputState},
     job::Readiness,
     preferences::{self, MAX_PROFILES},
-    preflight::{self, ArchiveRequest},
+    preflight::{self, ArchiveRequest, Code, Finding, Scope},
     processing::Format,
 };
 
@@ -56,6 +56,70 @@ fn format_from(index: i32) -> processing::Result<Format> {
     [Format::WebP, Format::Jpeg, Format::Png]
         .get(usize::try_from(index)?).copied().ok_or_else(|| "Invalid output format".into())
 }
+fn readiness_text(readiness: Readiness, english: bool) -> String {
+    use processing::GeometryError;
+    match readiness {
+        Readiness::Ready(_) => t(english, "Bereit", "Ready"),
+        Readiness::CropRequired => t(english, "Zuschnitt bestätigen", "Confirm crop"),
+        Readiness::SourceUnavailable => t(english, "Original nicht verfügbar", "Source unavailable"),
+        Readiness::InvalidGeometry(GeometryError::UpscalingRequired) => t(english, "Hochskalierung erforderlich: Ausschnitt vergrößern, Zielgröße reduzieren oder Hochskalierung erlauben.", "Upscaling required: enlarge the crop, reduce target dimensions or allow upscaling."),
+        Readiness::InvalidGeometry(GeometryError::InvalidDimensions) => t(english, "Abmessungen außerhalb der unterstützten Grenzen.", "Dimensions exceed the supported limits."),
+        Readiness::InvalidGeometry(GeometryError::InvalidQuality) => t(english, "Qualität muss 1–100 betragen.", "Quality must be 1–100."),
+        Readiness::InvalidGeometry(GeometryError::InvalidCrop) => t(english, "Ungültiger manueller Zuschnitt.", "Invalid manual crop."),
+        Readiness::InvalidProfile => t(english, "Ungültiges Profil", "Invalid profile"),
+        Readiness::MissingDestination => t(english, "Zielordner fehlt", "Missing destination"),
+    }.into()
+}
+
+fn finding_row(finding: &Finding, english: bool) -> TextRow {
+    let title = match finding.code {
+        Code::EmptyJob => t(english, "Keine aktiven Ausgaben", "No active outputs"),
+        Code::SourceUnreadable => t(english, "Original nicht lesbar", "Source unreadable"),
+        Code::SourceChanged => t(english, "Original verändert", "Source changed"),
+        Code::Preparation(_) => t(english, "Ausgabe nicht vorbereitet", "Output not prepared"),
+        Code::MissingDirectory => t(english, "Zielordner nicht verfügbar", "Destination unavailable"),
+        Code::NotWritable => t(english, "Schreibprüfung fehlgeschlagen", "Write check failed"),
+        Code::InvalidFilename => t(english, "Ungültiger Dateiname", "Invalid filename"),
+        Code::NameCollision => t(english, "Namenskonflikt – sichere Nummerierung", "Name collision – safe numbering"),
+        Code::ArchiveMissing => t(english, "Originalordner fehlt", "Archive folder missing"),
+        Code::ArchiveConflict => t(english, "Originalordner kollidiert mit Quelle oder Ausgabe", "Archive conflicts with source or output"),
+        Code::SpaceUnknown => t(english, "Freier Speicherplatz unbekannt", "Free space unknown"),
+        Code::SpaceEstimateLow => t(english, "Geschätzter Speicherbedarf möglicherweise zu hoch", "Estimated storage may exceed available space"),
+    };
+    let target = match &finding.scope {
+        Scope::Source(path) | Scope::Directory(path) => display_path(path),
+        Scope::Output(key) => display_path(&key.source),
+        Scope::Job | Scope::Archive => String::new(),
+    };
+    let detail = match finding.code {
+        Code::NameCollision => {
+            let path = finding.detail.strip_suffix(": a numbered name will be reserved at export").unwrap_or(&finding.detail);
+            format!("{} · {}", display_path(Path::new(path)),
+                t(english, "Beim Export wird ein freier nummerierter Dateiname verwendet.", "A free numbered filename will be reserved at export."))
+        }
+        Code::Preparation(reason) => readiness_text(reason, english),
+        Code::SourceChanged => t(english, "Original erneut prüfen und Zuschnitt bestätigen.", "Inspect the source again and confirm the crop.").into(),
+        Code::ArchiveConflict => t(english, "Originalordner muss sich von allen Quell- und Zielordnern unterscheiden.", "Archive must differ from every source and output directory.").into(),
+        Code::ArchiveMissing => t(english, "Verfügbaren Originalordner auswählen.", "Choose an available original archive folder.").into(),
+        Code::InvalidFilename => t(english, "Dateinamen und Dateinamenszusatz prüfen.", "Check filename and suffix.").into(),
+        Code::SpaceUnknown => t(english, "Verfügbarer Speicherplatz konnte nicht ermittelt werden.", "Available disk space could not be determined.").into(),
+        Code::EmptyJob => title.into(),
+        // Keep OS/encoder diagnostics available where they give concrete detail.
+        _ => finding.detail.clone(),
+    };
+    let detail = if target.is_empty() || finding.code == Code::NameCollision {
+        detail
+    } else {
+        format!("{target} · {detail}")
+    };
+    TextRow {
+        title: title.into(),
+        detail: detail.into(),
+        status: if finding.blocking { t(english, "Blockiert", "Blocked") } else { t(english, "Hinweis", "Notice") }.into(),
+        severity: if finding.blocking { 2 } else { 1 },
+    }
+}
+
 fn background_from(text: &str) -> processing::Result<[u8; 3]> {
     let text = text.trim().trim_start_matches('#');
     if text.len() != 6 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -127,8 +191,10 @@ pub(super) fn attach(ui: &MainWindow, controller: &Rc<RefCell<Controller>>) {
         if let Some(ui) = state.ui.upgrade() {
             if !ui.get_busy() && ui.get_page() == REVIEW && !ui.get_archive_confirm() {
                 state.archive_requested = value;
+                state.prefs.move_original = value;
                 state.invalidate_check();
                 state.render_workflow(&ui);
+                state.save_preferences();
             }
         }
     });
@@ -482,11 +548,11 @@ impl Controller {
                 }
                 Some(Readiness::CropRequired) => (1, t(self.prefs.english, "Zuschnitt offen", "Crop pending").into()),
                 Some(Readiness::MissingDestination) => (2, t(self.prefs.english, "Zielordner fehlt", "Destination missing").into()),
-                Some(reason) => (2, format!("{reason:?}")),
-                None => (2, "Unknown output".into()),
+                Some(reason) => (2, readiness_text(reason, self.prefs.english)),
+                None => (2, t(self.prefs.english, "Unbekannte Ausgabe", "Unknown output").into()),
             };
             let destination = config.output.as_deref().or(self.prefs.output.as_deref())
-                .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                .map(display_path).unwrap_or_default();
             let stem = key.source.file_stem().unwrap_or_default().to_string_lossy();
             let name = format!("{stem}{}.{}", config.suffix, config.settings.format.extension());
             rows.push(TextRow {
@@ -593,12 +659,7 @@ impl Controller {
         ui.set_busy(false);
         match rx.try_recv() {
             Ok(report) => {
-                let rows: Vec<_> = report.findings.iter().map(|finding| TextRow {
-                    title: format!("{:?}", finding.code).into(),
-                    detail: finding.detail.as_str().into(),
-                    status: t(self.prefs.english, if finding.blocking { "Blockiert" } else { "Hinweis" }, if finding.blocking { "Blocked" } else { "Notice" }).into(),
-                    severity: if finding.blocking { 2 } else { 1 },
-                }).collect();
+                let rows: Vec<_> = report.findings.iter().map(|finding| finding_row(finding, self.prefs.english)).collect();
                 ui.set_findings(ModelRc::new(VecModel::from(rows)));
                 self.checked = report.into_checked();
                 self.render_workflow(&ui);
@@ -626,7 +687,19 @@ impl Controller {
         };
         if let Some(path) = archive {
             self.retry_consent = retry;
-            ui.set_archive_message(path.to_string_lossy().as_ref().into());
+            let folders: std::collections::BTreeSet<String> = if retry {
+                self.report.iter().flat_map(|report| report.sources.iter())
+                    .flat_map(|source| source.outputs.iter())
+                    .map(|output| display_path(&output.config.output)).collect()
+            } else {
+                self.checked.iter().flat_map(|checked| checked.outputs().iter())
+                    .map(|(_, _, output)| display_path(&output.output)).collect()
+            };
+            let outputs = folders.into_iter().collect::<Vec<_>>().join("\n");
+            ui.set_archive_message(format!("{}:\n{outputs}\n\n{}:\n{}",
+                t(self.prefs.english, "Ausgabeordner", "Output folders"),
+                t(self.prefs.english, "Originalordner", "Archive folder"),
+                display_path(&path)).into());
             ui.set_archive_confirm(true);
         } else {
             self.begin_execution(retry, ArchiveConsent::NotRequested);
@@ -740,10 +813,10 @@ impl Controller {
         for source in &report.sources {
             for output in &source.outputs {
                 let (status, detail, severity) = match &output.state {
-                    OutputState::Succeeded(receipt) => (t(english, "Erfolgreich", "Succeeded"), receipt.path.to_string_lossy().into_owned(), 0),
+                    OutputState::Succeeded(receipt) => (t(english, "Erfolgreich", "Succeeded"), display_path(&receipt.path), 0),
                     OutputState::Failed(error) => (t(english, "Fehlgeschlagen", "Failed"), error.clone(), 2),
-                    OutputState::Invalidated(receipt, error) => (t(english, "Geändert", "Invalidated"), format!("{}: {error}", receipt.path.display()), 2),
-                    _ => (t(english, "Nicht ausgeführt", "Not run"), output.config.output.to_string_lossy().into_owned(), 1),
+                    OutputState::Invalidated(receipt, error) => (t(english, "Geändert", "Invalidated"), format!("{}: {error}", display_path(&receipt.path)), 2),
+                    _ => (t(english, "Nicht ausgeführt", "Not run"), display_path(&output.config.output), 1),
                 };
                 rows.push(TextRow {
                     title: format!("{} · {}", display_name(&source.source), output.config.name).into(),
@@ -754,8 +827,8 @@ impl Controller {
             }
             let archive = match &source.archive {
                 ArchiveState::NotRequested => None,
-                ArchiveState::Archived(path) => Some((t(english, "Original archiviert", "Original archived"), path.to_string_lossy().into_owned(), 0)),
-                ArchiveState::Retained => Some((t(english, "Original behalten", "Original retained"), source.source.to_string_lossy().into_owned(), 1)),
+                ArchiveState::Archived(path) => Some((t(english, "Original archiviert", "Original archived"), display_path(path), 0)),
+                ArchiveState::Retained => Some((t(english, "Original behalten", "Original retained"), display_path(&source.source), 1)),
                 ArchiveState::Failed(error) => Some((t(english, "Archivierung fehlgeschlagen", "Archive failed"), error.clone(), 2)),
             };
             if let Some((status, detail, severity)) = archive {
@@ -779,7 +852,7 @@ impl Controller {
         self.invalidate_check();
         self.files.clear();
         self.thumbnails.clear();
-        self.archive_requested = false;
+        self.archive_requested = self.prefs.move_original;
         self.preview_profile = 0;
         self.return_page = IMAGES;
         self.job.clear_sources();
@@ -857,7 +930,7 @@ impl Controller {
 
     pub(super) fn render_draft_folder(&self, ui: &MainWindow) {
         let text = self.draft.as_ref().and_then(|d| d.config.output.as_deref())
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(display_path)
             .unwrap_or_else(|| t(self.prefs.english, "Standard-Zielordner", "Default output folder").into());
         ui.set_draft_folder(text.into());
     }
@@ -968,10 +1041,9 @@ impl Controller {
         if ui.get_busy() || !ui.get_settings_open() || !ui.get_reset_confirm() || self.report.is_some() { return; }
         let mut prefs = Preferences::default();
         prefs.initialize_export_mode();
-        // Only the isolated development preferences are replaced. No originals,
-        // output files, productive settings or program files are touched.
-        let saved = if updates::DEVELOPMENT { prefs.save_development() } else { prefs.save() };
-        if let Err(error) = saved {
+        // Explicit reset removes only this product's known preference files.
+        // Images, export files, program files and other tools remain untouched.
+        if let Err(error) = Preferences::remove_local() {
             self.status(error.to_string());
             return;
         }
@@ -1001,6 +1073,22 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn localized_collision_preserves_name_and_removes_display_prefix() {
+        let finding = Finding {
+            scope: Scope::Job,
+            code: Code::NameCollision,
+            detail: r"\\?\C:\output\image.webp: a numbered name will be reserved at export".into(),
+            blocking: false,
+        };
+        let row = finding_row(&finding, false);
+        assert!(row.title.as_str().contains("Namenskonflikt"));
+        assert!(row.detail.as_str().contains(r"C:\output\image.webp"));
+        assert!(!row.detail.as_str().contains(r"\\?\"));
+        assert!(!row.detail.as_str().contains("reserved"));
+        assert_eq!(row.severity, 1);
+        assert_eq!(display_path(Path::new(r"\\?\UNC\server\share\image.webp")), r"\\server\share\image.webp");
+    }
     #[test]
     fn editor_indices_preserve_original_enum_values() {
         for mode in [Resize::Original, Resize::Fit, Resize::Crop, Resize::Manual, Resize::Pad] {

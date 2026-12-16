@@ -21,51 +21,77 @@ permissions:
 
 jobs:
   windows:
-    if: github.ref != 'refs/heads/development/slint'
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      # Preserve the absolute target path of the verified Slint cache.
+      # This is CI scratch space, not a second application or manifest.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/slint-port/target
     steps:
+      - name: Reject draft outside approved release branches
+        if: inputs.draft_release && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/development/slint'
+        shell: pwsh
+        run: throw "Draft releases require main or the final Slint release branch"
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Rust toolchain
-        run: |
-          rustup show active-toolchain
-          rustc --version
-          cargo --version
       - name: Cargo cache context
         id: cache_context
-        if: github.event_name == 'workflow_dispatch' && !inputs.draft_release
         shell: pwsh
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
           "cargo_home=$cargoHome" >> $env:GITHUB_OUTPUT
           "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+          # A product-only version bump does not change compiled dependencies.
+          # All other manifest/lock text, the toolchain and config remain keyed.
+          $manifest = (Get-Content -Raw Cargo.toml) -replace '(?m)(^version = ")[^"]+(")', '$1<product-version>$2'
+          $lock = (Get-Content -Raw Cargo.lock) -replace '(?m)(^name = "imagexar"\r?\nversion = ")[^"]+(")', '$1<product-version>$2'
+          $bytes = [Text.Encoding]::UTF8.GetBytes($manifest + $lock)
+          $deps = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "dependencies=$deps" >> $env:GITHUB_OUTPUT
+          # One-time exact bridge from the successful port cache. The root
+          # package name/version are the only differences in the locked graph.
+          if ((git rev-parse HEAD:Cargo.toml) -eq '5a8437e20b54ee19d7d2ce8688e1e7bbf7cbe787' -and
+              (git rev-parse HEAD:Cargo.lock) -eq 'fab95253726b62f64150f52058c67ef9862fc34f' -and
+              (git rev-parse HEAD:rust-toolchain.toml) -eq '07bbb783deee9b78aea61edc4d75ed2e63342464' -and
+              !(Test-Path .cargo/config.toml) -and !(Test-Path .cargo/config)) {
+              "migration_key=imagexar-slint-deps-v1-${{ runner.os }}-${{ runner.arch }}-$env:ImageOS-$env:ImageVersion-d1cf5cfbaba822a60a9a3b672e1c77c4c0b0d0b7ed546a5f9ca7f4f867ad40a6" >> $env:GITHUB_OUTPUT
+          }
       - name: Restore Cargo dependency cache
         id: cargo_cache
-        if: github.event_name == 'workflow_dispatch' && !inputs.draft_release
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.cache_context.outputs.cargo_home }}/registry
-            target/debug/.fingerprint
-            target/debug/build
-            target/debug/deps
-            target/release/.fingerprint
-            target/release/build
-            target/release/deps
-          key: imagexar-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_context.outputs.image }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config') }}
+            slint-port/target/debug/.fingerprint
+            slint-port/target/debug/build
+            slint-port/target/debug/deps
+            slint-port/target/release/.fingerprint
+            slint-port/target/release/build
+            slint-port/target/release/deps
+          key: imagexar-slint-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_context.outputs.image }}-${{ steps.cache_context.outputs.dependencies }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.cargo/config') }}
+          restore-keys: |
+            imagexar-slint-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_context.outputs.image }}-${{ steps.cache_context.outputs.dependencies }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', '.cargo/config') }}-retry
+            ${{ steps.cache_context.outputs.migration_key }}
       - name: Verify locked dependencies
-        run: cargo metadata --locked --format-version 1 --no-deps
-      - name: Check formatting (unchanged updater excluded)
+        id: locked
         shell: pwsh
         run: |
-          $files = @(git ls-files '*.rs' | Where-Object { $_ -ne 'src/updater.rs' })
-          rustfmt --edition 2021 --check --config skip_children=true @files
+          rustup show active-toolchain
+          cargo metadata --locked --format-version 1 --no-deps
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify software-only graph
+        id: software_graph
+        shell: pwsh
+        run: |
+          $graph = cargo tree --locked -e normal,build --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $legacy = $graph | Select-String -Pattern '^(eframe|egui|egui_glow|egui-winit|glow|glutin(-winit)?|femtovg|i-slint-renderer-femtovg|i-slint-renderer-skia|wgpu(-core|-hal)?) v'
+          if ($legacy) { $legacy; throw "Unexpected GPU or legacy UI dependency in active graph" }
       - name: Strict Clippy
+        id: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test core functions
+      - name: Test core, UI adapters and updater lifecycle
         run: cargo test --locked
       - name: Build Windows executable
         run: cargo build --locked --release
@@ -73,7 +99,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist
-          Copy-Item target/release/imagexar.exe dist/ImageXar.exe
+          Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'release/imagexar.exe') dist/ImageXar.exe
           Copy-Item LICENSE,README.md,README.de.md,Cargo.lock dist/
           New-Item -ItemType Directory -Path dist/assets
           Copy-Item assets/readme-banner.svg dist/assets/
@@ -88,6 +114,7 @@ jobs:
           New-Item -ItemType Directory -Path release
           Move-Item $zip,$exe,SHA256SUMS.txt release/
       - name: Upload portable package
+        id: portable_package
         uses: actions/upload-artifact@v4
         with:
           name: ImageXar-Windows-x64
@@ -104,31 +131,31 @@ jobs:
           retention-days: 7
       - name: Prepare dependency-only cache
         id: prepare_cache
-        if: steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true'
+        # Preserve successful dependencies on a failed application check.
+        if: ${{ !cancelled() && steps.locked.outcome == 'success' && steps.software_graph.outcome == 'success' && (steps.clippy.outcome == 'success' || steps.clippy.outcome == 'failure') && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' && (steps.portable_package.outcome == 'success' || steps.cargo_cache.outputs.cache-matched-key != format('{0}-retry', steps.cargo_cache.outputs.cache-primary-key)) }}
         continue-on-error: true
         shell: pwsh
         run: |
-          # Package and tests are already uploaded or completed. Do not cache our own crate.
           cargo clean --locked -p imagexar
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clean --locked -p imagexar --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Save Cargo dependency cache
-        if: steps.prepare_cache.outcome == 'success'
+        if: ${{ !cancelled() && steps.prepare_cache.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.cache_context.outputs.cargo_home }}/registry
-            target/debug/.fingerprint
-            target/debug/build
-            target/debug/deps
-            target/release/.fingerprint
-            target/release/build
-            target/release/deps
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+            slint-port/target/debug/.fingerprint
+            slint-port/target/debug/build
+            slint-port/target/debug/deps
+            slint-port/target/release/.fingerprint
+            slint-port/target/release/build
+            slint-port/target/release/deps
+          key: ${{ steps.portable_package.outcome == 'success' && steps.cargo_cache.outputs.cache-primary-key || format('{0}-retry', steps.cargo_cache.outputs.cache-primary-key) }}
   draft:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.draft_release)
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || (github.event_name == 'workflow_dispatch' && inputs.draft_release && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development/slint'))
     needs: windows
     runs-on: windows-latest
     permissions:
@@ -153,108 +180,3 @@ jobs:
           if ($existing -contains $tag) { Write-Host "Release already exists; leaving it unchanged."; exit 0 }
           gh release create $tag "release/ImageXar-v$version-Windows-x64.zip" "release/ImageXar-v$version-Windows-x64.exe" release/SHA256SUMS.txt --draft --target "$env:GITHUB_SHA" --title "ImageXar $version" --notes-file RELEASE-NOTES.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  slint_port:
-    if: github.ref == 'refs/heads/development/slint'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Reject release on port branch
-        if: inputs.draft_release
-        shell: pwsh
-        run: throw "Slint port is not a release candidate"
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Slint dependency cache context
-        id: slint_cache_context
-        shell: pwsh
-        run: |
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-          "cargo_home=$cargoHome" >> $env:GITHUB_OUTPUT
-          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
-      - name: Restore Slint dependency cache
-        id: slint_cache
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ steps.slint_cache_context.outputs.cargo_home }}/registry
-            slint-port/target/debug/.fingerprint
-            slint-port/target/debug/build
-            slint-port/target/debug/deps
-            slint-port/target/release/.fingerprint
-            slint-port/target/release/build
-            slint-port/target/release/deps
-          key: imagexar-slint-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.slint_cache_context.outputs.image }}-${{ hashFiles('slint-port/Cargo.lock', 'slint-port/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config', 'slint-port/.cargo/config.toml', 'slint-port/.cargo/config') }}
-          restore-keys: |
-            imagexar-slint-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.slint_cache_context.outputs.image }}-${{ hashFiles('slint-port/Cargo.lock', 'slint-port/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', '.cargo/config', 'slint-port/.cargo/config.toml', 'slint-port/.cargo/config') }}-retry
-      - name: Verify pinned port lockfile
-        id: slint_locked
-        working-directory: slint-port
-        shell: pwsh
-        run: |
-          rustup show active-toolchain
-          cargo metadata --locked --format-version 1 --no-deps
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify software-only graph
-        id: slint_graph
-        working-directory: slint-port
-        shell: pwsh
-        run: |
-          $graph = cargo tree --locked -e normal,build --prefix none
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $legacy = $graph | Select-String -Pattern '^(eframe|egui|egui_glow|egui-winit|glow|glutin(-winit)?|femtovg|i-slint-renderer-femtovg|i-slint-renderer-skia|wgpu(-core|-hal)?) v'
-          if ($legacy) { $legacy; throw "Unexpected GPU or legacy UI dependency in active graph" }
-      - name: Strict Clippy
-        id: slint_clippy
-        working-directory: slint-port
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test reused core and dialog lifecycle
-        working-directory: slint-port
-        run: cargo test --locked
-      - name: Build software-rendered development candidate
-        working-directory: slint-port
-        run: cargo build --locked --release
-      - name: Package non-release candidate
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path slint-dist
-          Copy-Item slint-port/target/release/imagexar-slint.exe slint-dist/ImageXar-Slint-Development.exe
-          Copy-Item slint-port/Cargo.lock,LICENSE,docs/SLINT-PORT.md slint-dist/
-      - name: Upload software renderer candidate
-        id: slint_package
-        uses: actions/upload-artifact@v4
-        with:
-          name: ImageXar-Slint-Development
-          path: slint-dist/
-          if-no-files-found: error
-          retention-days: 7
-      - name: Prepare Slint dependency-only cache
-        id: slint_cache_prepare
-        # A failed application check must not discard already built dependencies.
-        # Never save on cancellation, invalid lock/graph or a failed restore action.
-        if: ${{ !cancelled() && steps.slint_locked.outcome == 'success' && steps.slint_graph.outcome == 'success' && (steps.slint_clippy.outcome == 'success' || steps.slint_clippy.outcome == 'failure') && steps.slint_cache.outcome == 'success' && steps.slint_cache.outputs.cache-hit != 'true' && (steps.slint_package.outcome == 'success' || steps.slint_cache.outputs.cache-matched-key != format('{0}-retry', steps.slint_cache.outputs.cache-primary-key)) }}
-        continue-on-error: true
-        working-directory: slint-port
-        shell: pwsh
-        run: |
-          cargo clean --locked -p imagexar-slint
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clean --locked -p imagexar-slint --release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Save Slint dependency cache
-        # A full successful package always upgrades a restored retry checkpoint
-        # to the canonical key. A failed run can only save the separate retry key.
-        if: ${{ !cancelled() && steps.slint_cache_prepare.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ steps.slint_cache_context.outputs.cargo_home }}/registry
-            slint-port/target/debug/.fingerprint
-            slint-port/target/debug/build
-            slint-port/target/debug/deps
-            slint-port/target/release/.fingerprint
-            slint-port/target/release/build
-            slint-port/target/release/deps
-          key: ${{ steps.slint_package.outcome == 'success' && steps.slint_cache.outputs.cache-primary-key || format('{0}-retry', steps.slint_cache.outputs.cache-primary-key) }}

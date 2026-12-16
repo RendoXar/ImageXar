@@ -4,15 +4,17 @@ ImageXar is a standalone, local Windows utility. It does not depend on a shared 
 
 | Module | Responsibility |
 | --- | --- |
-| `app.rs` | Session/UI controller, guided transitions, workers, previews, dialogs |
-| `app/output_views.rs` | Rendering output configuration, preflight and results; delegates actions to the controller |
+| `controller.rs` | Session/UI state, import, native pickers, preview workers and navigation |
+| `controller/workflow.rs` | Crop, profile editor, preflight, export and result adapters |
+| `controller/updates.rs` | Event-driven optional update state and consent |
+| `ui/main.slint` | SEAMLESS interface, dialogs and lightweight window chrome |
 | `job.rs` | Independent source/profile combinations, transient overrides, crop readiness |
 | `preflight.rs` | Filesystem and geometry validation, immutable checked snapshot |
 | `execution.rs` | Checked export, progress, partial failure, session retry |
 | `processing.rs` | Bounded decoding, geometry, encoding, unique writes and original protection |
 | `preferences.rs` | Durable configuration |
-| `theme.rs`, `chrome.rs` | Shared visual language and window controls |
-| `updater.rs` | Existing optional verified updater and recovery |
+| `updater_core.rs` | Verified GitHub update, staging, startup acknowledgement and recovery |
+| `main.rs` | Helper entry points and software-rendered winit startup |
 
 ## Native Windows file selection
 
@@ -26,4 +28,4 @@ Filesystem checks are not a transaction against concurrent external changes or p
 
 ## Design choices
 
-Independent applications, one shared state per job, no persistent image cache, no additional framework. The extracted view module is a source organization change, not a new state layer. Native Windows acceptance is distinct from automated headless rendering.
+Independent applications, one shared state per job and no persistent image cache. Slint 1.17.1 uses winit and software rendering without egui or an active GPU renderer. The original processing, job, preflight and execution modules remain authoritative. The previous renderer and prototype are retained in Git history, not in the current build tree. Native Windows acceptance is distinct from automated tests.

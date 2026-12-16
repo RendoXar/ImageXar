@@ -20,7 +20,7 @@
 
 ImageXar is a portable Windows utility for preparing images for websites, digital collections and desktop wallpapers. It performs all image processing locally, without an account, internet connection or separate runtime installation.
 
-**Source version:** ImageXar 0.7.0 (THE SEAMLESS UPDATE). See [Releases](https://github.com/RendoXar/ImageXar/releases) for published downloads and the [specification](docs/IMAGEXAR-0.7.0-SPEC.md) and [quality audit](docs/IMAGEXAR-0.7.0-FINAL-QUALITY.md) for development and verification details.
+**Source version:** ImageXar 0.8.0. See [Releases](https://github.com/RendoXar/ImageXar/releases) for published downloads, the [Slint port record](docs/SLINT-PORT.md) for current technical changes, and the [0.7.0 specification](docs/IMAGEXAR-0.7.0-SPEC.md) for the established workflow.
 
 <a name="features"></a>
 
@@ -38,7 +38,7 @@ ImageXar is a portable Windows utility for preparing images for websites, digita
 
 <a name="guided-workflow-070-source"></a>
 
-## 03 / Guided workflow (0.7.0 source)
+## 03 / Guided workflow
 
 1. **Images:** import files or folders.
 2. **Outputs:** select one or several profiles; change the working copies without silently changing saved templates.
@@ -123,7 +123,7 @@ cargo build --locked --release
 
 Executable: `target/release/imagexar.exe`. The [Windows workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) runs tests, builds the executable and prepares a draft release on version-file changes on main. Manual builds remain available; publication is explicit.
 
-Built with Rust, egui/eframe, image, libwebp, rfd and serde. Release history and binaries are available under [Releases](https://github.com/RendoXar/ImageXar/releases).
+Built with Rust, Slint (software rendering), image, libwebp, rfd and serde. Release history and binaries are available under [Releases](https://github.com/RendoXar/ImageXar/releases).
 
 <a name="license"></a>
 

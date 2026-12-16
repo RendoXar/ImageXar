@@ -1,4 +1,4 @@
-import { ScrollView, ListView, CheckBox, ComboBox, LineEdit, Slider } from "std-widgets.slint";
+import { ScrollView, ListView, ComboBox, LineEdit, Slider } from "std-widgets.slint";
 
 export struct FileRow { name: string, detail: string, thumbnail: image, has-thumbnail: bool }
 export struct TextRow { title: string, detail: string, status: string, severity: int }
@@ -57,6 +57,37 @@ component Action inherits Rectangle {
             if event.text == " " || event.text == "\n" {root.clicked();return accept;}
             return reject;
         }
+    }
+}
+// Shared SEAMLESS selection control: cyan selection and visible keyboard focus.
+component XarCheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled;
+    min-height: 24px;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-label: root.text;
+    accessible-checked <=> root.checked;
+    accessible-action-default => { if root.enabled {root.checked = !root.checked; root.toggled();} }
+    forward-focus: keys;
+    HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            width: 18px; height: 18px;
+            border-width: 1px; border-radius: 2px;
+            border-color: root.enabled && (root.checked || touch.has-hover || keys.has-focus) ? Xar.cyan : Xar.muted;
+            background: root.checked ? (root.enabled ? Xar.cyan : #313b43) : Xar.field;
+            if root.checked: Label {text: "✓"; font-size: 13px; font-weight: 700; color: root.enabled ? #04161e : Xar.muted; horizontal-alignment: center;}
+        }
+        if root.text != "": Label {text: root.text; color: root.enabled ? Xar.text : Xar.muted; horizontal-stretch: 1;}
+    }
+    touch := TouchArea {enabled: root.enabled; clicked => {keys.focus();root.checked = !root.checked; root.toggled();}}
+    keys := FocusScope {
+        x: 0px; y: 0px; width: 0px; height: 0px; enabled: root.enabled;
+        key-pressed(event) => {if event.text == " " || event.text == "\n" {root.checked = !root.checked; root.toggled(); return accept;} return reject;}
     }
 }
 component Step inherits Label {
@@ -118,7 +149,7 @@ component ProfileCard inherits Rectangle {
     background: root.profile-data.active ? Xar.panel : Xar.window;
     HorizontalLayout {
         x: 8px; y: 5px; width: parent.width - 16px; height: 30px; spacing: 8px;
-        if root.multi: CheckBox {
+        if root.multi: XarCheckBox {
             width: 32px; checked: root.profile-data.active; enabled: root.enabled;
             text: ""; accessible-label: root.profile-data.name;
             toggled => {root.changed(); self.checked = root.profile-data.active;}
@@ -196,7 +227,7 @@ component TextCard inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "ImageXar – Slint Entwicklung";
+    title: "ImageXar";
     preferred-width: 1120px; preferred-height: 760px;
     min-width: 760px; min-height: 560px;
     no-frame: true; background: Xar.window;
@@ -280,7 +311,6 @@ export component MainWindow inherits Window {
     in property <string> update-version;
     in property <bool> update-auto: false;
     in property <bool> update-auto-allowed: false;
-    in property <bool> update-candidate: true;
     callback ui-ready();
     callback update-check();
     callback update-download();
@@ -331,7 +361,7 @@ export component MainWindow inherits Window {
             x: 50px; y: 0px; height: 44px; width: parent.width - 180px; spacing: 0px;
             Label { text: "Image"; font-size: 22px; font-weight: 700; color: Xar.title; }
             Label { text: "Xar"; font-size: 22px; font-weight: 700; color: Xar.cyan; }
-            Label { text: "   v0.7.0 · Slint " + (root.english ? "development" : "Entwicklung"); font-size: 11px; color: Xar.muted; horizontal-stretch: 1; }
+            Label { text: "   v" + root.update-version; font-size: 11px; color: Xar.muted; horizontal-stretch: 1; }
         }
         TouchArea {
             x: 0px; y: 0px; width: parent.width - 112px; height: parent.height;
@@ -399,7 +429,7 @@ export component MainWindow inherits Window {
                 }
             }
             Action {label: root.english ? "Add folder" : "Ordner hinzufügen"; height: 34px; horizontal-stretch: 1; enabled: root.editable; clicked => {root.pick(1);}}
-            CheckBox {
+            XarCheckBox {
                 text: root.english ? "Include subfolders" : "Unterordner einbeziehen";
                 checked: root.recursive; enabled: root.editable;
                 toggled => {root.recursive-changed(self.checked); self.checked = root.recursive;}
@@ -520,7 +550,7 @@ export component MainWindow inherits Window {
         if root.page == 3: VerticalLayout {
             spacing: 9px;
             Label {text: root.english ? "Saved profiles" : "Gespeicherte Profile"; font-size: 19px; font-weight: 700; color: Xar.title; height: 26px;}
-            Label {text: root.english ? "Template changes are stored in the separate development settings. Apply them to the job explicitly." : "Vorlagen werden separat für die Entwicklung gespeichert. Übernimm sie bewusst in den Auftrag."; font-size: 13px; height: 22px; overflow: elide;}
+            Label {text: root.english ? "Saved templates remain separate from the current job. Apply changes explicitly." : "Gespeicherte Vorlagen bleiben vom aktuellen Auftrag getrennt. Änderungen bewusst übernehmen."; font-size: 13px; height: 22px; overflow: elide;}
             ListView {
                 vertical-stretch: 1; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
                 for profile[index] in root.templates: Rectangle {
@@ -539,7 +569,7 @@ export component MainWindow inherits Window {
             Action {label: root.output-folder; horizontal-stretch: 1; enabled: root.editable; clicked => {root.pick(2);}}
             Label {text: root.english ? "Originals folder" : "Originalordner"; font-weight: 700; height: 24px;}
             Action {label: root.archive-folder; horizontal-stretch: 1; enabled: root.editable; clicked => {root.pick(3);}}
-            Label {text: root.english ? "Individual destinations are set in each output profile. Development settings are separate." : "Individuelle Zielordner werden im jeweiligen Ausgabeprofil festgelegt. Entwicklungseinstellungen sind getrennt."; font-size: 11px; color: Xar.muted; height: 22px;}
+            Label {text: root.english ? "Individual destinations are set in each output profile." : "Individuelle Zielordner werden im jeweiligen Ausgabeprofil festgelegt."; font-size: 11px; color: Xar.muted; height: 22px;}
         }
         if root.page == 5: VerticalLayout {
             spacing: 8px;
@@ -552,7 +582,7 @@ export component MainWindow inherits Window {
             }
             HorizontalLayout {
                 height: 32px; spacing: 8px;
-                CheckBox {text: root.english ? "Archive originals" : "Originale archivieren"; checked: root.archive-requested; enabled: root.editable; toggled => {root.archive-changed(self.checked); self.checked = root.archive-requested;}}
+                XarCheckBox {text: root.english ? "Archive originals" : "Originale archivieren"; checked: root.archive-requested; enabled: root.editable; toggled => {root.archive-changed(self.checked); self.checked = root.archive-requested;}}
                 if root.archive-requested: Action {label: root.english ? "Choose archive" : "Originalordner wählen"; width: 154px; enabled: root.editable; clicked => {root.pick(3);}}
                 if root.archive-requested: Label {text: root.archive-folder; font-size: 11px; color: Xar.muted; overflow: elide; horizontal-stretch: 1;}
                 if !root.archive-requested: Label {text: root.english ? "Originals remain in place." : "Originale bleiben unverändert."; color: Xar.muted; font-size: 11px; horizontal-stretch: 1;}
@@ -613,7 +643,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 height: 20px;
                 Label {text: root.status; font-size: 11px; color: Xar.muted; overflow: elide; horizontal-stretch: 1;}
-                Label {text: root.english ? "Slint development" : "Slint-Entwicklung"; font-size: 11px; color: Xar.warning;}
+                Label {text: root.english ? "Local processing" : "Lokale Verarbeitung"; font-size: 11px; color: Xar.muted;}
             }
         }
     }
@@ -636,7 +666,7 @@ export component MainWindow inherits Window {
                 }
                 Label {text: root.english ? "Software update" : "Softwareaktualisierung"; color: Xar.cyan; font-weight: 700; height: 22px;}
                 Label {text: (root.english ? "Installed version: " : "Installierte Version: ") + root.update-version; height: 20px;}
-                CheckBox {
+                XarCheckBox {
                     text: root.english ? "Check for updates on launch" : "Beim Programmstart nach Updates suchen";
                     checked: root.update-auto; enabled: root.update-auto-allowed;
                     toggled => {root.update-automatic(self.checked); self.checked = root.update-auto;}
@@ -649,11 +679,11 @@ export component MainWindow inherits Window {
                     height: 32px; spacing: 8px;
                     Action {
                         label: root.english ? "Check for updates" : "Nach Updates suchen";
-                        width: 162px; enabled: root.update-phase != 1 && root.update-phase != 4 && root.update-phase != 5;
+                        width: 162px; visible: root.update-phase != 5; enabled: root.update-phase != 1 && root.update-phase != 4;
                         clicked => {root.update-check();}
                     }
                     if root.update-phase == 3: Action {label: root.english ? "Download" : "Herunterladen"; width: 122px; clicked => {root.update-download();}}
-                    if root.update-phase == 5 && !root.update-candidate: Action {
+                    if root.update-phase == 5: Action {
                         label: root.english ? "Install & restart" : "Installieren & neu starten"; width: 170px; primary: true;
                         enabled: root.page == 0 && root.files.length == 0 && !root.busy && root.update-auto-allowed;
                         clicked => {root.update-install();}
@@ -662,10 +692,10 @@ export component MainWindow inherits Window {
                     Rectangle {horizontal-stretch: 1;}
                 }
                 Label {
-                    text: root.update-candidate ? (root.english ? "Development candidate: check and verify only. Installation is locked." : "Entwicklungskandidat: Suche und Prüfung möglich. Installation gesperrt.") : (root.english ? "Published releases only. Installation requires approval and an empty job." : "Nur öffentliche Releases. Installation nach Zustimmung bei leerem Auftrag.");
+                    text: root.english ? "Published releases only. Installation requires approval and an empty job." : "Nur öffentliche Releases. Installation nach Zustimmung bei leerem Auftrag.";
                     color: Xar.muted; font-size: 11px; height: 34px; wrap: word-wrap;
                 }
-                if !root.reset-confirm: Action {label: root.english ? "Reset development settings" : "Entwicklungseinstellungen zurücksetzen"; enabled: !root.busy; horizontal-stretch: 1; clicked => {root.reset-confirm = true;}}
+                if !root.reset-confirm: Action {label: root.english ? "Reset local settings" : "Lokale Einstellungen zurücksetzen"; enabled: !root.busy; horizontal-stretch: 1; clicked => {root.reset-confirm = true;}}
                 if root.reset-confirm: HorizontalLayout {
                     height: 32px;
                     Label {text: root.english ? "Reset settings?" : "Einstellungen zurücksetzen?"; color: Xar.warning; horizontal-stretch: 1;}
@@ -709,10 +739,10 @@ export component MainWindow inherits Window {
                             Label {text: root.english ? "Height (px)" : "Höhe (px)";}
                             LineEdit {text <=> root.draft-height; enabled: !root.busy; horizontal-stretch: 1;}
                         }
-                        if root.draft-resize != 0: CheckBox {text: root.english ? "Allow upscaling" : "Hochskalierung erlauben"; checked <=> root.draft-upscale; enabled: !root.busy;}
+                        if root.draft-resize != 0: XarCheckBox {text: root.english ? "Allow upscaling" : "Hochskalierung erlauben"; checked <=> root.draft-upscale; enabled: !root.busy;}
                         Label {text: root.english ? "File format" : "Dateiformat"; font-weight: 700; height: 22px;}
                         ComboBox {model: ["WebP", "JPEG", "PNG"]; current-index <=> root.draft-format; enabled: !root.busy; height: 32px;}
-                        if root.draft-format == 0: CheckBox {text: root.english ? "Lossless" : "Verlustfrei"; checked <=> root.draft-lossless; enabled: !root.busy;}
+                        if root.draft-format == 0: XarCheckBox {text: root.english ? "Lossless" : "Verlustfrei"; checked <=> root.draft-lossless; enabled: !root.busy;}
                         if root.draft-format == 1 || (root.draft-format == 0 && !root.draft-lossless): HorizontalLayout {
                             height: 32px; spacing: 8px;
                             Label {text: root.english ? "Quality (%)" : "Qualität (%)";}
@@ -752,14 +782,17 @@ export component MainWindow inherits Window {
         x: 0px; y: 0px; width: root.width; height: root.height; background: #00000088;
         TouchArea {}
         Rectangle {
-            width: min(550px, parent.width - 40px); height: 232px;
+            width: min(550px, parent.width - 40px); height: min(350px, parent.height - 44px);
             background: Xar.panel; border-color: Xar.border; border-width: 1px; border-radius: 8px;
             TouchArea {}
             VerticalLayout {
                 padding: 18px; spacing: 10px;
                 Label {text: root.english ? "Confirm original archiving" : "Archivierung der Originale bestätigen"; font-size: 19px; font-weight: 700; color: Xar.title; height: 26px;}
                 Label {text: root.english ? "Originals will be moved only after all intended outputs and the archive copy have been verified. On failure or cancellation before removal, the original is retained." : "Originale werden erst nach Prüfung aller vorgesehenen Ausgaben und der Archivkopie verschoben. Bei Fehler oder Abbruch vor dem Entfernen bleibt das Original erhalten."; wrap: word-wrap; vertical-stretch: 1;}
-                Label {text: root.archive-message; font-size: 11px; color: Xar.muted; height: 34px; wrap: word-wrap; overflow: elide;}
+                ScrollView {
+                    height: 116px; horizontal-scrollbar-policy: always-off; viewport-width: self.visible-width;
+                    Label {text: root.archive-message; font-size: 12px; color: Xar.muted; width: parent.width; height: self.preferred-height; wrap: word-wrap; vertical-alignment: top;}
+                }
                 HorizontalLayout {
                     height: 32px; spacing: 8px;
                     Rectangle {horizontal-stretch: 1;}

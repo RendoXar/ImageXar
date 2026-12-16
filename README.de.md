@@ -20,7 +20,7 @@
 
 ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern für Webseiten, digitale Sammlungen und Desktophintergründe. Die Verarbeitung erfolgt vollständig lokal – ohne Benutzerkonto, Internetverbindung oder separat installierte Laufzeitumgebung.
 
-**Quellversion:** ImageXar 0.7.0 (THE SEAMLESS UPDATE). Veröffentlichte Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases), Entwicklungs- und Prüfnachweise in der [Spezifikation](docs/IMAGEXAR-0.7.0-SPEC.md) und im [Qualitätsaudit](docs/IMAGEXAR-0.7.0-FINAL-QUALITY.md).
+**Quellversion:** ImageXar 0.8.0. Veröffentlichte Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases), aktuelle technische Änderungen im [Slint-Portierungsnachweis](docs/SLINT-PORT.md) und der etablierte Arbeitsablauf in der [Spezifikation 0.7.0](docs/IMAGEXAR-0.7.0-SPEC.md).
 
 <a name="funktionen"></a>
 
@@ -38,7 +38,7 @@ ImageXar ist ein portables Windows-Werkzeug für die Aufbereitung von Bildern f�
 
 <a name="geführter-arbeitsablauf-quellstand-070"></a>
 
-## 03 / Geführter Arbeitsablauf (Quellstand 0.7.0)
+## 03 / Geführter Arbeitsablauf
 
 1. **Bilder:** Dateien oder Ordner importieren.
 2. **Ausgaben:** Ein oder mehrere Profile auswählen; Arbeitskopien verändern, ohne gespeicherte Vorlagen unbemerkt zu überschreiben.
@@ -123,7 +123,7 @@ cargo build --locked --release
 
 Programmdatei: `target/release/imagexar.exe`. Der [Windows-Workflow](https://github.com/RendoXar/ImageXar/actions/workflows/windows-build.yml) führt Tests aus, baut die EXE und erstellt bei Änderungen der Versionsdatei auf Main automatisch einen Release-Entwurf. Manuelle Builds bleiben möglich, die Veröffentlichung erfolgt ausdrücklich.
 
-Entwickelt mit Rust, egui/eframe, image, libwebp, rfd und serde. Versionshistorie und Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases).
+Entwickelt mit Rust, Slint (Software-Rendering), image, libwebp, rfd und serde. Versionshistorie und Downloads unter [Releases](https://github.com/RendoXar/ImageXar/releases).
 
 <a name="lizenz"></a>
 

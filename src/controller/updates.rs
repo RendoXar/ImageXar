@@ -3,8 +3,6 @@ use super::{Controller, IMAGES, MainWindow, t};
 use crate::updater_core::{self, Offer, Package, VERSION};
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
-pub(super) const DEVELOPMENT: bool = cfg!(feature = "development-candidate");
-
 #[derive(Default)]
 enum State {
     #[default]
@@ -83,18 +81,13 @@ impl Controller {
         ui.set_update_version(VERSION.into());
         ui.set_update_auto(self.prefs.auto_update);
         ui.set_update_auto_allowed(self.prefs_writable);
-        ui.set_update_candidate(DEVELOPMENT);
     }
 
     pub(super) fn persist_preferences(&self) -> imagexar::processing::Result<()> {
         if !self.prefs_writable {
             return Err(t(self.prefs.english, "Einstellungen konnten nicht geladen werden – Speichern gesperrt.", "Settings could not be loaded – saving blocked.").into());
         }
-        if DEVELOPMENT {
-            self.prefs.save_development()
-        } else {
-            self.prefs.save()
-        }
+        self.prefs.save()
     }
 
     fn run_update(&mut self, phase: State, task: impl FnOnce() -> State + Send + 'static) {
@@ -147,10 +140,9 @@ impl Controller {
 
     fn install_update(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return; };
-        // A transitional package must never replace itself with the published
-        // legacy binary. The same backend can be exercised on isolated copies
-        // by the existing recovery harness, without a live installation.
-        if DEVELOPMENT || !cfg!(windows) || !ui.get_settings_open() || ui.get_busy()
+        // A verified, newer public release still requires explicit installation
+        // consent, a successfully saved configuration and no active job.
+        if !cfg!(windows) || !ui.get_settings_open() || ui.get_busy()
             || ui.get_page() != IMAGES || !self.files.is_empty() || self.report.is_some()
             || self.updates.receiver.is_some() || self.draft.is_some() {
             return;
